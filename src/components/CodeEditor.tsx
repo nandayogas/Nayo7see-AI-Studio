@@ -6,6 +6,7 @@ import cssWorker from 'monaco-editor/esm/vs/language/css/css.worker?worker';
 import htmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker';
 import tsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker';
 import { languageOf } from '../lib/types';
+import { typingFrames, TYPING_FRAME_MS } from '../lib/typing';
 
 self.MonacoEnvironment = {
   getWorker(_workerId: string, label: string) {
@@ -25,12 +26,22 @@ export interface EditorActions {
   copyAll: () => Promise<void>;
 }
 
+export interface AiTypingRequest {
+  id: number;
+  path: string;
+  from: string;
+  to: string;
+}
+
 interface Props {
   fileKey: string;
   path: string;
   content: string;
   revision: number;
   fontSize: number;
+  /** Perubahan masuk dari AI/MCP yang ditampilkan seperti diketik. */
+  aiTyping?: AiTypingRequest | null;
+  onAiTypingDone?: (id: number) => void;
   onChange: (content: string) => void;
   onCursor: (line: number, column: number) => void;
   onReady: (actions: EditorActions) => void;
@@ -58,14 +69,17 @@ function useIsMobileViewport(): boolean {
   return mobile;
 }
 
-export default function CodeEditor({ fileKey, path, content, revision, fontSize, onChange, onCursor, onReady }: Props) {
+export default function CodeEditor({ fileKey, path, content, revision, fontSize, aiTyping, onAiTypingDone, onChange, onCursor, onReady }: Props) {
   const isMobile = useIsMobileViewport();
   const effectiveFontSize = isMobile ? Math.max(fontSize, 16) : fontSize;
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const stateRef = useRef({ content, revision, dirty: false });
-  const callbacksRef = useRef({ onChange, onCursor, onReady });
-  callbacksRef.current = { onChange, onCursor, onReady };
+  const callbacksRef = useRef({ onChange, onCursor, onReady, onAiTypingDone });
+  callbacksRef.current = { onChange, onCursor, onReady, onAiTypingDone };
+  const suppressChangeRef = useRef(false);
+  const aiTypingRef = useRef(aiTyping);
+  aiTypingRef.current = aiTyping;
 
   useEffect(() => {
     if (!hostRef.current) return;
@@ -84,6 +98,7 @@ export default function CodeEditor({ fileKey, path, content, revision, fontSize,
     });
     editorRef.current = editor;
     const changeSub = editor.onDidChangeModelContent(() => {
+      if (suppressChangeRef.current) return; // frame animasi AI, bukan ketikan user
       const value = editor.getValue();
       stateRef.current.dirty = value !== stateRef.current.content;
       callbacksRef.current.onChange(value);
@@ -119,12 +134,71 @@ export default function CodeEditor({ fileKey, path, content, revision, fontSize,
       // New saved revision arrived. If buffer matches old saved content it is
       // clean and safe to replace; dirty buffers keep local edits (App shows
       // the conflict banner and lets the user choose).
-      if (!stateRef.current.dirty && editor.getValue() !== content) {
+      const animating = aiTypingRef.current?.path === path;
+      if (!animating && !stateRef.current.dirty && editor.getValue() !== content) {
         editor.setValue(content);
       }
       stateRef.current = { content, revision, dirty: editor.getValue() !== content };
     }
-  }, [content, revision]);
+  }, [content, revision, path]);
+
+  // Animasi AI mengetik: isi baru dari MCP muncul bertahap dengan kursor
+  // bergerak + auto-scroll. Klik/ketik user melewati animasi ke hasil akhir.
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor || !aiTyping || aiTyping.path !== path) return;
+    const model = editor.getModel();
+    if (!model) return;
+    // Editor yang baru mount (file baru/tab baru) mulai dari isi akhir;
+    // kembalikan dulu ke isi awal agar animasi ketiknya terlihat.
+    const startContent = editor.getValue() === aiTyping.to && aiTyping.from !== aiTyping.to
+      ? aiTyping.from : editor.getValue();
+    const frames = typingFrames(startContent, aiTyping.to);
+    let index = 0;
+    let finished = false;
+    const applyFrame = (frame: { content: string; cursorOffset: number }) => {
+      suppressChangeRef.current = true;
+      model.applyEdits([{
+        range: model.getFullModelRange(), text: frame.content, forceMoveMarkers: true,
+      }]);
+      suppressChangeRef.current = false;
+      const position = model.getPositionAt(Math.min(frame.cursorOffset, frame.content.length));
+      editor.setPosition(position);
+      editor.revealPositionInCenterIfOutsideViewport(position);
+    };
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      window.clearInterval(timer);
+      if (editor.getValue() !== aiTyping.to) {
+        applyFrame({ content: aiTyping.to, cursorOffset: aiTyping.to.length });
+      }
+      stateRef.current = { ...stateRef.current, content: aiTyping.to, dirty: false };
+      callbacksRef.current.onAiTypingDone?.(aiTyping.id);
+    };
+    if (editor.getValue() !== startContent) {
+      applyFrame({ content: startContent, cursorOffset: 0 });
+    }
+    const timer = window.setInterval(() => {
+      if (index >= frames.length) { finish(); return; }
+      applyFrame(frames[index]);
+      index += 1;
+      if (index >= frames.length) finish();
+    }, TYPING_FRAME_MS);
+    const host = hostRef.current;
+    const skip = () => finish();
+    host?.addEventListener('mousedown', skip, true);
+    host?.addEventListener('keydown', skip, true);
+    host?.addEventListener('touchstart', skip, true);
+    return () => {
+      window.clearInterval(timer);
+      host?.removeEventListener('mousedown', skip, true);
+      host?.removeEventListener('keydown', skip, true);
+      host?.removeEventListener('touchstart', skip, true);
+      suppressChangeRef.current = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aiTyping?.id, path]);
 
   return <div ref={hostRef} className="editor-host h-full w-full" aria-label={`Editor ${path}`} />;
 }

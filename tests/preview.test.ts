@@ -29,3 +29,43 @@ describe('buildPreview', () => {
     expect(build.error).toContain('index.html');
   });
 });
+
+import { previewSignature, shouldAutoRebuildPreview } from '../src/lib/preview';
+
+describe('previewSignature / auto rebuild trigger', () => {
+  const files = () => [
+    makeFile('index.html', '<h1>Halo</h1>'),
+    makeFile('style.css', 'h1{color:red}'),
+    makeFile('script.js', 'console.log(1)'),
+  ];
+
+  it('is stable across file order and object identity', () => {
+    const a = files();
+    const b = [...files()].reverse();
+    expect(previewSignature(a)).toBe(previewSignature(b));
+    expect(shouldAutoRebuildPreview({
+      autoPreview: true,
+      previousSignature: previewSignature(a),
+      nextSignature: previewSignature(b),
+    })).toBe(false);
+  });
+
+  it('changes on local edit, realtime content, new file, and entry rename', () => {
+    const base = previewSignature(files());
+    const edited = files(); edited[1] = makeFile('style.css', 'h1{color:blue}');
+    const added = [...files(), makeFile('about.html', '<p>Tentang</p>')];
+    const renamed = files(); renamed[0] = makeFile('home.html', '<h1>Halo</h1>');
+    for (const next of [edited, added, renamed]) {
+      expect(previewSignature(next)).not.toBe(base);
+      expect(shouldAutoRebuildPreview({
+        autoPreview: true, previousSignature: base, nextSignature: previewSignature(next),
+      })).toBe(true);
+    }
+  });
+
+  it('does not auto rebuild when Auto Preview is off, and builds first time', () => {
+    const sig = previewSignature(files());
+    expect(shouldAutoRebuildPreview({ autoPreview: false, previousSignature: null, nextSignature: sig })).toBe(false);
+    expect(shouldAutoRebuildPreview({ autoPreview: true, previousSignature: null, nextSignature: sig })).toBe(true);
+  });
+});

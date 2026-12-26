@@ -6,7 +6,7 @@ import {
   CheckCircle2, AlertTriangle, Info, XCircle, Crown, Sparkles, KeyRound, ShieldCheck, LogOut,
   ArrowLeft, Pencil, Files, GitCompareArrows, RotateCcw, TerminalSquare, Activity, CircleDot, Sun, Moon,
 } from 'lucide-react';
-import CodeEditor, { type EditorActions } from './components/CodeEditor';
+import CodeEditor, { type AiTypingRequest, type EditorActions } from './components/CodeEditor';
 import type {
   ActivityEvent, Checkpoint, CodingTask, ConsoleEntry, Page, Project, StudioState, TaskStatus,
 } from './lib/types';
@@ -14,7 +14,7 @@ import { languageOf, uid } from './lib/types';
 import {
   generateToken, loadState, makeFile, makeProject, saveState, sha256Hex, storageUsageBytes,
 } from './lib/store';
-import { buildPreview } from './lib/preview';
+import { buildPreview, previewSignature, shouldAutoRebuildPreview } from './lib/preview';
 import { diffLines, diffStats } from './lib/diff';
 import { downloadBlob, exportProjectZip, importProjectZip } from './lib/zip';
 import { supabase, supabaseConfigured } from './lib/supabase';
@@ -23,6 +23,11 @@ import {
   applyCloudFileEvent, applyCloudProjectEvent, cloudIdOf, diffProjects,
   mergeCloudProjects, projectSignature, type CloudFileRow, type CloudProjectRow,
 } from './lib/sync';
+import {
+  mergeCloudActivities, mergeCloudCheckpoints, mergeCloudTasks, mergeCloudTokens,
+  mergeCloudVersions, type CloudActivityRow, type CloudCheckpointRow,
+  type CloudTaskRow, type CloudTokenRow, type CloudVersionRow,
+} from './lib/cloudData';
 
 const NAV: { page: Page; label: string; icon: typeof LayoutDashboard }[] = [
   { page: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -67,6 +72,7 @@ export default function App() {
   const [previewDoc, setPreviewDoc] = useState('');
   const [previewStatus, setPreviewStatus] = useState<'idle' | 'running' | 'error'>('idle');
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewUpdating, setPreviewUpdating] = useState(false);
   const [consoleFilter, setConsoleFilter] = useState<'all' | ConsoleEntry['level']>('all');
   const [consoleOpen, setConsoleOpen] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -81,6 +87,8 @@ export default function App() {
   const [authEmail, setAuthEmail] = useState<string | null>(null);
   const [authUserId, setAuthUserId] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
+  const [aiTyping, setAiTyping] = useState<AiTypingRequest | null>(null);
   const [authGateDismissed, setAuthGateDismissed] = useState(false);
   const [authForm, setAuthForm] = useState({ email: '', password: '' });
   const [authMessage, setAuthMessage] = useState('');
@@ -141,6 +149,19 @@ export default function App() {
   const buffersRef = useRef(buffers);
   buffersRef.current = buffers;
   const previewFrame = useRef<HTMLIFrameElement>(null);
+  const lastPreviewSignatureRef = useRef<string | null>(null);
+  const previewRunRef = useRef(0);
+  const prevSavedFilesRef = useRef<{ projectId: string | null; contents: Map<string, string> }>({
+    projectId: null, contents: new Map(),
+  });
+  const aiTypingRef = useRef<AiTypingRequest | null>(null);
+  aiTypingRef.current = aiTyping;
+  const pageRef = useRef(page);
+  pageRef.current = page;
+  const activePathRef = useRef(activePath);
+  activePathRef.current = activePath;
+  const hasSyncedOnceRef = useRef(false);
+  const syncScheduleRef = useRef<number | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
 
   const project = useMemo(
@@ -220,16 +241,47 @@ export default function App() {
     return { ...projectToUpload, cloudId };
   }, []);
 
+
+  /**
+   * Tampilkan perubahan masuk dari Claude/MCP seperti diketik di editor.
+   * Hanya di Workspace, hanya untuk project aktif, dan tidak pernah menimpa
+   * buffer dirty user (konflik tetap lewat banner seperti sebelumnya).
+   */
+  const maybeStartAiTyping = useCallback((
+    projectId: string, path: string, from: string, to: string,
+  ): boolean => {
+    if (from === to || pageRef.current !== 'workspace') return false;
+    if (stateRef.current.activeProjectId !== projectId) return false;
+    const buffer = buffersRef.current[path];
+    if (buffer !== undefined && buffer !== from) return false; // dirty: jangan ganggu
+    if (aiTypingRef.current?.path === path && aiTypingRef.current.to === to) return true;
+    setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
+    setActivePath(path);
+    setAiTyping({ id: Date.now() + Math.random(), path, from, to });
+    return true;
+  }, []);
+
   const syncFromCloud = useCallback(async (userId: string) => {
     if (!supabase || syncBusyRef.current) return;
     syncBusyRef.current = true;
     setSyncing(true);
     try {
-      const [projectsRes, filesRes] = await Promise.all([
-        supabase.from('projects').select('*').eq('owner_id', userId)
-          .order('updated_at', { ascending: false }),
-        supabase.from('project_files').select('*').eq('owner_id', userId),
-      ]);
+      const [projectsRes, filesRes, tasksRes, checkpointsRes, activitiesRes, tokensRes, versionsRes] =
+        await Promise.all([
+          supabase.from('projects').select('*').eq('owner_id', userId)
+            .order('updated_at', { ascending: false }),
+          supabase.from('project_files').select('*').eq('owner_id', userId),
+          supabase.from('coding_tasks').select('*').eq('owner_id', userId)
+            .order('updated_at', { ascending: false }).limit(200),
+          supabase.from('task_checkpoints').select('*').eq('owner_id', userId)
+            .order('created_at', { ascending: false }).limit(100),
+          supabase.from('task_activities').select('*').eq('owner_id', userId)
+            .order('created_at', { ascending: false }).limit(300),
+          supabase.from('mcp_connections').select('*').eq('owner_id', userId)
+            .order('created_at', { ascending: false }).limit(100),
+          supabase.from('project_file_versions').select('*').eq('owner_id', userId)
+            .order('created_at', { ascending: false }).limit(500),
+        ]);
       if (projectsRes.error) throw new Error(projectsRes.error.message);
       if (filesRes.error) throw new Error(filesRes.error.message);
       const local = stateRef.current.projects;
@@ -243,12 +295,48 @@ export default function App() {
       merged.forEach((p) => {
         if (!uploadIds.has(p.id)) lastPushedRef.current.set(p.id, projectSignature(p));
       });
+      // Perubahan file project aktif dari sync (cadangan realtime) juga
+      // ditampilkan seperti AI mengetik, kecuali muatan pertama setelah login.
+      if (hasSyncedOnceRef.current) {
+        const activeLocal = local.find((p) => p.id === stateRef.current.activeProjectId);
+        const activeMerged = merged.find((p) => p.id === activeLocal?.id);
+        if (activeLocal && activeMerged) {
+          const changed = activeMerged.files.filter((f) => {
+            const before = activeLocal.files.find((x) => x.path === f.path);
+            return (before?.content ?? '') !== f.content;
+          }).sort((a, b) =>
+            (a.path === activePathRef.current ? -1 : b.path === activePathRef.current ? 1
+              : a.path === 'index.html' ? -1 : b.path === 'index.html' ? 1 : 0));
+          const first = changed[0];
+          if (first) {
+            maybeStartAiTyping(
+              activeMerged.id, first.path,
+              activeLocal.files.find((x) => x.path === first.path)?.content ?? '',
+              first.content,
+            );
+          }
+        }
+      }
       update((s) => ({
         ...s,
         projects: merged,
+        // Semua menu ikut ter-refresh: task, checkpoint, aktivitas, token,
+        // dan versi file digabung dari cloud tanpa mereset input/scroll/tab.
+        tasks: tasksRes.error ? s.tasks
+          : mergeCloudTasks(s.tasks, (tasksRes.data ?? []) as CloudTaskRow[], merged),
+        checkpoints: checkpointsRes.error ? s.checkpoints
+          : mergeCloudCheckpoints(s.checkpoints, (checkpointsRes.data ?? []) as CloudCheckpointRow[], merged),
+        activities: activitiesRes.error ? s.activities
+          : mergeCloudActivities(s.activities, (activitiesRes.data ?? []) as CloudActivityRow[], merged),
+        tokens: tokensRes.error ? s.tokens
+          : mergeCloudTokens(s.tokens, (tokensRes.data ?? []) as CloudTokenRow[]),
+        versions: versionsRes.error ? s.versions
+          : mergeCloudVersions(s.versions, (versionsRes.data ?? []) as CloudVersionRow[], merged),
         activeProjectId: merged.some((p) => p.id === s.activeProjectId)
           ? s.activeProjectId : (merged[0]?.id ?? null),
       }));
+      hasSyncedOnceRef.current = true;
+      setLastSyncAt(Date.now());
       prevProjectsRef.current = merged;
       for (const item of toUpload) {
         const uploaded = await uploadProject(item, userId);
@@ -269,7 +357,7 @@ export default function App() {
       syncBusyRef.current = false;
       setSyncing(false);
     }
-  }, [log, update, uploadProject]);
+  }, [log, update, uploadProject, maybeStartAiTyping]);
 
   // Login -> muat cloud + unggah lokal. Logout -> data lokal tetap utuh.
   useEffect(() => {
@@ -282,11 +370,14 @@ export default function App() {
     // Cadangan bila realtime tabel projects belum aktif di database user:
     // segarkan saat tab kembali fokus dan berkala tiap 30 detik.
     const onFocus = () => { void syncFromCloud(authUserId); };
+    const onVisible = () => { if (!document.hidden) onFocus(); };
     const timer = setInterval(onFocus, 30_000);
     window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       clearInterval(timer);
       window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisible);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authUserId]);
@@ -374,6 +465,12 @@ export default function App() {
   useEffect(() => {
     if (!supabase || !authUserId) return;
     const client = supabase;
+    const scheduleSync = () => {
+      if (syncScheduleRef.current) window.clearTimeout(syncScheduleRef.current);
+      syncScheduleRef.current = window.setTimeout(() => {
+        void syncFromCloud(authUserId);
+      }, 350);
+    };
     const dirtyMap = () => {
       const map = new Map<string, Set<string>>();
       const active = stateRef.current.projects.find(
@@ -428,14 +525,35 @@ export default function App() {
           return;
         }
         if (result.projects !== stateRef.current.projects) {
+          const ownerBefore = stateRef.current.projects.find(
+            (p) => cloudIdOf(p) === row.project_id,
+          );
+          const beforeContent = ownerBefore?.files.find((f) => f.path === row.path)?.content ?? '';
           result.projects.forEach((p) => {
             if (cloudIdOf(p) === row.project_id) {
               lastPushedRef.current.set(p.id, projectSignature(p));
             }
           });
           update((s) => ({ ...s, projects: result.projects }));
-          log('success', `${row.path} diperbarui. Preview rebuild otomatis.`);
+          if (ownerBefore && row.content !== undefined) {
+            maybeStartAiTyping(ownerBefore.id, row.path, beforeContent, row.content);
+          }
+          log('success', `${row.path} diperbarui.`);
         }
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'coding_tasks' }, scheduleSync)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'task_checkpoints' }, scheduleSync)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'task_activities' }, scheduleSync)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'mcp_connections' }, scheduleSync)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'project_file_versions' }, scheduleSync)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'build_jobs' }, scheduleSync)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'build_logs' }, (payload) => {
+        const row = payload.new as { level?: string; message?: string };
+        if (row.message) {
+          log(row.level === 'error' ? 'error' : row.level === 'warn' ? 'warn' : 'info',
+            `[build] ${row.message}`);
+        }
+        scheduleSync();
       })
       .subscribe();
     return () => { void client.removeChannel(channel); };
@@ -479,15 +597,63 @@ export default function App() {
     return () => window.removeEventListener('message', onMessage);
   }, [log]);
 
+  // Buffer editor yang bersih (isinya sama dengan versi tersimpan sebelumnya)
+  // tidak boleh menutupi isi terbaru dari realtime/sync Claude. Buffer kotor
+  // (edit lokal belum tersimpan) tetap dipertahankan dan memicu konflik
+  // seperti sebelumnya.
+  useEffect(() => {
+    const prev = prevSavedFilesRef.current;
+    const contents = new Map((project?.files ?? []).map((f) => [f.path, f.content]));
+    if (project && prev.projectId === project.id) {
+      setBuffers((current) => {
+        let changed = false;
+        const next = { ...current };
+        for (const [path, buffer] of Object.entries(current)) {
+          const savedNow = contents.get(path);
+          const savedBefore = prev.contents.get(path);
+          if (savedNow === undefined || buffer === savedNow
+            || (savedBefore !== undefined && buffer === savedBefore && savedNow !== buffer)) {
+            delete next[path];
+            changed = true;
+          }
+        }
+        return changed ? next : current;
+      });
+    }
+    prevSavedFilesRef.current = { projectId: project?.id ?? null, contents };
+  }, [project]);
+
   const effectiveFiles = useMemo(() => {
     if (!project) return [];
     return project.files.map((f) => ({ ...f, content: buffers[f.path] ?? f.content }));
   }, [project, buffers]);
 
-  const runPreview = useCallback(() => {
-    const build = buildPreview(effectiveFiles);
+  const currentPreviewSignature = useMemo(
+    () => `${project?.id ?? 'none'}|${previewSignature(effectiveFiles)}`,
+    [project?.id, effectiveFiles],
+  );
+  const effectiveFilesRef = useRef(effectiveFiles);
+  effectiveFilesRef.current = effectiveFiles;
+  const previewSignatureRef = useRef(currentPreviewSignature);
+  previewSignatureRef.current = currentPreviewSignature;
+
+  const runPreview = useCallback((force = false) => {
+    const files = effectiveFilesRef.current;
+    const signature = previewSignatureRef.current;
+    if (!force && lastPreviewSignatureRef.current === signature) {
+      setPreviewUpdating(false);
+      return;
+    }
+    // Catat signature yang dicoba (termasuk saat error) agar render/sync
+    // berikutnya tidak rebuild dan log error berulang tanpa perubahan isi.
+    lastPreviewSignatureRef.current = signature;
+    const build = buildPreview(files);
+    setPreviewUpdating(false);
     if (build.ok) {
-      setPreviewDoc(build.srcDoc);
+      previewRunRef.current += 1;
+      // Komentar run membuat srcDoc berbeda pada rebuild manual dengan isi
+      // sama, sehingga iframe benar-benar reload.
+      setPreviewDoc(`${build.srcDoc}\n<!-- nayo7see-preview-run:${previewRunRef.current} -->`);
       setPreviewStatus('running');
       setPreviewError(null);
       log('build', `Preview build OK dari ${build.entry}.`);
@@ -497,13 +663,24 @@ export default function App() {
       setPreviewError(build.error);
       log('error', `Preview build gagal: ${build.error} Preview terakhir yang berhasil tetap ditampilkan.`);
     }
-  }, [effectiveFiles, log]);
+  }, [log]);
 
+  // Auto preview berbasis signature isi: edit lokal, autosave, realtime/sync
+  // MCP, ganti project, dan perubahan entry semuanya mengubah signature.
   useEffect(() => {
-    if (!state.settings.autoPreview) return;
-    const timer = setTimeout(runPreview, 600);
+    if (aiTyping) { setPreviewUpdating(true); return; }
+    if (!shouldAutoRebuildPreview({
+      autoPreview: state.settings.autoPreview,
+      previousSignature: lastPreviewSignatureRef.current,
+      nextSignature: currentPreviewSignature,
+    })) {
+      if (!state.settings.autoPreview) setPreviewUpdating(false);
+      return;
+    }
+    setPreviewUpdating(true);
+    const timer = setTimeout(() => runPreview(false), 500);
     return () => clearTimeout(timer);
-  }, [effectiveFiles, state.settings.autoPreview, runPreview]);
+  }, [currentPreviewSignature, state.settings.autoPreview, runPreview, aiTyping]);
 
   // ---- autosave ----
   useEffect(() => {
@@ -939,6 +1116,7 @@ export default function App() {
             ['Checkpoint', stats.checkpoints], ['Storage Lokal', fmtBytes(stats.storage)],
             ['Claude Connector', claudeConnected ? 'Terhubung' : 'Belum'],
             ['Akun', authEmail ? 'Terhubung' : 'Belum terhubung'],
+            ['Sinkronisasi', syncing ? 'Menyinkronkan…' : lastSyncAt ? fmtTime(lastSyncAt) : 'Otomatis'],
           ].map(([label, value]) => (
             <div key={String(label)} className="glass p-5">
               <p className="text-xs font-bold uppercase tracking-wide text-sub">{label}</p>
@@ -1086,6 +1264,11 @@ export default function App() {
             <p className="truncate text-xs text-sub">{project.description || 'Website modern dengan Nayo7See'}</p>
           </div>
           <div className="ml-auto flex flex-wrap gap-2">
+            {aiTyping && (
+              <span className="chip bg-accent/15 text-accent" aria-live="polite">
+                <Bot size={14} className="animate-pulse" /> AI sedang menulis… {aiTyping.path}
+              </span>
+            )}
             <label className="chip cursor-pointer bg-white/70 text-ink">
               <input type="checkbox" checked={state.settings.autoPreview}
                 onChange={(e) => update((s) => ({ ...s, settings: { ...s.settings, autoPreview: e.target.checked } }))} />
@@ -1094,7 +1277,7 @@ export default function App() {
             <button className="btn-ghost" onClick={saveAll} disabled={dirtyPaths.size === 0}>
               <Save size={16} /> Save All{dirtyPaths.size ? ` (${dirtyPaths.size})` : ''}
             </button>
-            <button className="btn-primary" onClick={runPreview}><Play size={16} /> Run Preview</button>
+            <button className="btn-primary" onClick={() => runPreview(true)}><Play size={16} /> Run Preview</button>
           </div>
         </div>
 
@@ -1210,7 +1393,12 @@ export default function App() {
                     content={activeFile.content}
                     revision={activeFile.revision}
                     fontSize={state.settings.editorFontSize}
-                    onChange={(content) => setBuffers((prev) => ({ ...prev, [activeFile.path]: content }))}
+                    aiTyping={aiTyping?.path === activeFile.path ? aiTyping : null}
+                    onAiTypingDone={(id) => setAiTyping((cur) => (cur?.id === id ? null : cur))}
+                    onChange={(content) => {
+                      if (aiTypingRef.current?.path === activeFile.path) return;
+                      setBuffers((prev) => ({ ...prev, [activeFile.path]: content }));
+                    }}
                     onCursor={(line, column) => setCursor({ line, column })}
                     onReady={(actions) => { editorActions.current = actions; }}
                   />
@@ -1234,12 +1422,14 @@ export default function App() {
             <div className="mb-3 flex flex-wrap items-center gap-2">
               <Monitor size={20} className="text-accent" />
               <h3 className="font-extrabold">Live Preview</h3>
-              <span className={`chip ${previewStatus === 'running' ? 'bg-ok/15 text-ok' : previewStatus === 'error' ? 'bg-err/15 text-err' : 'bg-white/70 text-sub'}`}>
-                <span className={`h-2 w-2 rounded-full ${previewStatus === 'running' ? 'bg-ok' : previewStatus === 'error' ? 'bg-err' : 'bg-sub'}`} />
-                {previewStatus === 'running' ? 'Browser Sandbox' : previewStatus === 'error' ? 'Build Error' : 'Idle'}
+              <span className={`chip ${previewUpdating ? 'bg-accent/15 text-accent' : previewStatus === 'running' ? 'bg-ok/15 text-ok' : previewStatus === 'error' ? 'bg-err/15 text-err' : 'bg-white/70 text-sub'}`} aria-live="polite">
+                {previewUpdating
+                  ? <RefreshCw size={12} className="animate-spin" />
+                  : <span className={`h-2 w-2 rounded-full ${previewStatus === 'running' ? 'bg-ok' : previewStatus === 'error' ? 'bg-err' : 'bg-sub'}`} />}
+                {previewUpdating ? 'Memperbarui…' : previewStatus === 'running' ? 'Browser Sandbox' : previewStatus === 'error' ? 'Build Error' : 'Idle'}
               </span>
               <div className="ml-auto flex gap-1.5">
-                <button className="icon-btn" title="Refresh preview" onClick={runPreview}><RefreshCw size={16} /></button>
+                <button className="icon-btn" title="Refresh preview" onClick={() => runPreview(true)}><RefreshCw size={16} className={previewUpdating ? 'animate-spin' : ''} /></button>
                 {([['desktop', Monitor], ['tablet', Tablet], ['mobile', Smartphone]] as const).map(([v, Icon]) => (
                   <button key={v} title={`Viewport ${v}`} onClick={() => setViewport(v)}
                     className={`icon-btn ${viewport === v ? '!bg-peach !text-ink' : ''}`}><Icon size={16} /></button>
@@ -1264,7 +1454,7 @@ export default function App() {
                 />
               ) : (
                 <div className="flex items-center justify-center p-8 text-center text-sm text-white/70">
-                  Preview belum berjalan. Klik Run Preview atau aktifkan Auto Preview.
+                  {previewUpdating ? 'Memuat preview…' : 'Preview belum tersedia.'}
                 </div>
               )}
             </div>
@@ -1614,6 +1804,7 @@ export default function App() {
           <p className="text-sm text-sub">
             Status akun: <b>{authEmail ? 'Terhubung' : 'Belum terhubung'}</b><br />
             Login: <b>{authEmail ?? 'belum login'}</b><br />
+            Sinkronisasi: <b>{syncing ? 'Menyinkronkan…' : lastSyncAt ? `Terakhir ${fmtTime(lastSyncAt)}` : 'Otomatis'}</b><br />
             Storage lokal: <b>{fmtBytes(stats.storage)}</b>
           </p>
           {supabaseConfigured && !authEmail && (

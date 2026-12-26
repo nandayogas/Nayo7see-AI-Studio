@@ -1,5 +1,6 @@
 import type { ProjectFile } from './types';
 
+
 export interface PreviewBuild {
   ok: boolean;
   srcDoc: string;
@@ -62,3 +63,39 @@ export function buildPreview(files: ProjectFile[]): PreviewBuild {
   else html = CONSOLE_HOOK + html;
   return { ok: true, srcDoc: html, error: null, entry: entry.path };
 }
+/**
+ * Signature stabil dari isi file project aktif. Dipakai pemicu auto preview:
+ * rebuild hanya bila path/isi benar-benar berubah, bukan karena object/array
+ * baru dari render, sinkronisasi berkala, atau gema realtime.
+ */
+export function previewSignature(files: Pick<ProjectFile, 'path' | 'content'>[]): string {
+  const sorted = [...files].sort((a, b) => a.path.localeCompare(b.path));
+  let fnv = 0x811c9dc5;
+  let djb = 5381;
+  const mix = (text: string) => {
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      fnv ^= code;
+      fnv = Math.imul(fnv, 0x01000193);
+      djb = Math.imul(djb, 33) ^ code;
+    }
+  };
+  for (const file of sorted) {
+    mix(file.path);
+    mix('\0');
+    mix(String(file.content.length));
+    mix('\0');
+    mix(file.content);
+    mix('\0');
+  }
+  return `${sorted.length}:${(fnv >>> 0).toString(16)}:${(djb >>> 0).toString(16)}`;
+}
+
+export function shouldAutoRebuildPreview(input: {
+  autoPreview: boolean;
+  previousSignature: string | null;
+  nextSignature: string;
+}): boolean {
+  return input.autoPreview && input.previousSignature !== input.nextSignature;
+}
+
