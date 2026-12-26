@@ -53,6 +53,7 @@ const NAV: { page: Page; label: string; icon: typeof LayoutDashboard }[] = [
   { page: 'workspace', label: 'Workspace', icon: Code2 },
   { page: 'agent', label: 'AI Agent', icon: Bot },
   { page: 'mcp', label: 'MCP Connections', icon: PlugZap },
+  { page: 'github', label: 'GitHub', icon: Github },
   { page: 'history', label: 'Task History', icon: History },
   { page: 'checkpoints', label: 'Checkpoints', icon: BookmarkCheck },
   { page: 'settings', label: 'Settings', icon: SettingsIcon },
@@ -1927,11 +1928,11 @@ export default function App() {
           </div>
         )}
 
-        <div className="grid gap-5 xl:grid-cols-2">
+        <div className="grid min-w-0 gap-5 xl:grid-cols-2">
           {/* Editor Panel */}
-          <section className="glass overflow-hidden p-4">
-            <div className="mb-3 flex items-center gap-2">
-              <Code2 size={20} className="text-accent" />
+          <section className="glass min-w-0 overflow-hidden p-4">
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <Code2 size={20} className="shrink-0 text-accent" />
               <h3 className="font-extrabold">Editor Panel</h3>
               {dirtyPaths.size > 0
                 ? <span className="chip bg-warn/20 text-[#9a6a14]"><span className="h-2 w-2 rounded-full bg-warn" /> Modified</span>
@@ -2021,7 +2022,7 @@ export default function App() {
                   ))}
                   <button className="icon-btn !h-7 !w-7 shrink-0" title="File baru" onClick={() => createFile()}><Plus size={14} /></button>
                 </div>
-                <div className="h-[430px] overflow-hidden rounded-3xl bg-editor shadow-inner">
+                <div className="h-[430px] w-full overflow-hidden rounded-2xl border border-line/40 bg-editor">
                   <CodeEditor
                     key={`${project.id}:${activeFile.path}`}
                     fileKey={`${project.id}:${activeFile.path}`}
@@ -2054,7 +2055,7 @@ export default function App() {
           </section>
 
           {/* Live Preview Panel */}
-          <section className="glass overflow-hidden p-4">
+          <section className="glass min-w-0 overflow-hidden p-4">
             <div className="mb-3 flex flex-wrap items-center gap-2">
               <Monitor size={20} className="text-accent" />
               <h3 className="font-extrabold">Live Preview</h3>
@@ -2485,6 +2486,38 @@ export default function App() {
             <button className="btn-ghost" onClick={() => setPage('mcp')}><PlugZap size={16} /> Pengaturan MCP</button>
           </div>
         </section>
+        <section className="glass space-y-3 p-5 lg:col-span-2">
+          <h3 className="flex items-center gap-2 text-lg font-extrabold">
+            <Github size={20} /> GitHub Auto Deploy
+            <span className={`chip ${ghConnection ? 'bg-ok/15 text-ok' : 'bg-warn/20 text-[#9a6a14]'}`}>
+              {ghConnection ? `Terhubung · ${ghConnection.github_login}` : 'Belum terhubung'}
+            </span>
+          </h3>
+          <p className="text-sm text-sub">
+            Sambungkan repo, atur auto deploy, dan lihat status commit di halaman GitHub.
+          </p>
+          <button className="btn-primary" onClick={() => setPage('github')}>
+            <Github size={16} /> Buka Halaman GitHub
+          </button>
+        </section>
+      </div>
+    );
+  }
+
+  function renderGithub() {
+    return (
+      <div className="grid gap-5">
+        <div>
+          <h2 className="flex items-center gap-2 text-2xl font-black">
+            <Github className="text-accent" /> GitHub
+            <span className={`chip ${ghConnection ? 'bg-ok/15 text-ok' : 'bg-warn/20 text-[#9a6a14]'}`}>
+              {ghConnection ? `Terhubung · ${ghConnection.github_login}` : 'Belum terhubung'}
+            </span>
+          </h2>
+          <p className="mt-1 text-sm text-sub">
+            Project terhubung otomatis ter-commit ke repo GitHub kamu setiap ada perubahan.
+          </p>
+        </div>
         {renderGithubPanel()}
       </div>
     );
@@ -2732,7 +2765,7 @@ export default function App() {
 
           <div className="glass-soft mt-4 flex flex-wrap items-center gap-2 p-3 text-sm">
             <span className="font-bold">Paket kamu saat ini:</span>
-            <span className={`chip ${isPro(plan) ? 'bg-warn/20 text-[#9a6a14]' : 'bg-white/60 text-sub'}`}>
+            <span className={`chip mt-1 ${isPro(plan) ? 'bg-warn/20 text-[#9a6a14]' : 'bg-white/60 text-sub'}`}>
               {planBadgeLabel(plan)}
             </span>
             {plan.tier === 'trial' && plan.trialEndsAt && (
@@ -2813,6 +2846,13 @@ export default function App() {
           <button key={p} className={`nav-item ${page === p ? 'active' : ''}`}
             onClick={() => { setPage(p); setSidebarOpen(false); }}>
             <Icon size={19} /> {label}
+            {p === 'github' && (
+              <span className={`chip ml-auto ${ghConnection ? 'bg-ok/15 text-ok' : 'bg-warn/20 text-[#9a6a14]'}`}
+                title={ghConnection ? `Terhubung · ${ghConnection.github_login}` : 'Belum terhubung'}>
+                <span className={`h-2 w-2 rounded-full ${ghConnection ? 'bg-ok' : 'bg-warn'}`} />
+                {ghConnection ? 'Terhubung' : 'Belum'}
+              </span>
+            )}
           </button>
         ))}
         <div className="glass-soft mt-4 p-3 text-sm">
@@ -2857,15 +2897,15 @@ export default function App() {
 
       <div className="lg:pl-72">
         {/* Topbar */}
-        <header className="sticky top-0 z-30 flex items-center gap-3 border-b border-line/50 bg-base/80 px-4 py-3 backdrop-blur">
+        <header className="sticky top-0 z-30 flex max-w-full items-center gap-2 overflow-hidden border-b border-line/50 bg-base/80 px-3 py-3 backdrop-blur sm:gap-3 sm:px-4">
           <button className="icon-btn lg:hidden" onClick={() => setSidebarOpen(true)}><Menu size={18} /></button>
-          <button className="input flex max-w-xl flex-1 items-center gap-2 text-left text-sub"
+          <button className="input flex min-w-0 max-w-xl flex-1 items-center gap-2 text-left text-sub"
             onClick={() => setSearchOpen(true)}>
             <Search size={16} />
-            <span className="flex-1 truncate">Search project, file or command…</span>
-            <kbd className="rounded-md bg-peach px-2 py-0.5 text-[11px] font-bold text-ink">Ctrl + K</kbd>
+            <span className="min-w-0 flex-1 truncate">Search project, file or command…</span>
+            <kbd className="hidden shrink-0 rounded-md bg-peach px-2 py-0.5 text-[11px] font-bold text-ink sm:block">Ctrl + K</kbd>
           </button>
-          <span className={`chip ${online ? 'bg-ok/15 text-ok' : 'bg-err/15 text-err'}`}>
+          <span className={`chip !hidden shrink-0 md:!inline-flex ${online ? 'bg-ok/15 text-ok' : 'bg-err/15 text-err'}`}>
             <span className={`h-2 w-2 rounded-full ${online ? 'bg-ok' : 'bg-err'}`} />
             {online ? 'Online' : 'Offline'}
           </span>
@@ -2897,11 +2937,11 @@ export default function App() {
             )}
           </div>
           <button type="button" onClick={() => setPlanOpen(true)}
-            className={`chip ${isPro(plan) ? 'bg-warn/20 text-[#9a6a14]' : 'bg-white/60 text-sub'}`}
+            className={`chip !hidden shrink-0 sm:!inline-flex ${isPro(plan) ? 'bg-warn/20 text-[#9a6a14]' : 'bg-white/60 text-sub'}`}
             title="Lihat paket">
             <Crown size={13} /> {planBadgeLabel(plan)}
           </button>
-          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-violet to-magenta font-extrabold text-white">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-violet to-magenta font-extrabold text-white">
             {state.settings.displayName.slice(0, 1).toUpperCase()}
           </span>
         </header>
@@ -2912,6 +2952,7 @@ export default function App() {
           {page === 'workspace' && renderWorkspace()}
           {page === 'agent' && renderAgent()}
           {page === 'mcp' && renderMcp()}
+          {page === 'github' && renderGithub()}
           {page === 'history' && renderHistory()}
           {page === 'checkpoints' && renderCheckpoints()}
           {page === 'settings' && renderSettings()}

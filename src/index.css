@@ -54,6 +54,7 @@
 
 html, body, #root { height: 100%; }
 body {
+  overflow-x: clip;
   font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
   background: var(--body-bg);
   background-attachment: fixed;
@@ -81,6 +82,7 @@ body {
   box-shadow: 0 10px 24px -10px rgba(233, 30, 156, .65);
 }
 .btn-primary:hover { filter: brightness(1.1); }
+.btn-primary:disabled { opacity: .55; cursor: not-allowed; box-shadow: none; filter: none; }
 .btn-ghost {
   background: var(--surface); border: 1px solid var(--panel-border);
   color: rgb(var(--c-ink)); font-weight: 700; border-radius: 16px;
@@ -98,6 +100,7 @@ body {
 .btn-google:hover:not(:disabled) { background: #F5F3FF; }
 .btn-google:disabled { opacity: .55; cursor: not-allowed; box-shadow: none; }
 .icon-btn {
+  flex: none;
   width: 38px; height: 38px; display: inline-flex; align-items: center; justify-content: center;
   border-radius: 12px; color: rgb(var(--c-sub)); background: var(--surface);
   border: 1px solid var(--panel-border);
@@ -133,26 +136,60 @@ body {
 :root[data-theme='dark'] .hover\:bg-white\/70:hover { background-color: rgba(109, 40, 217, .5); }
 :root[data-theme='dark'] .hover\:bg-white\/80:hover { background-color: rgba(109, 40, 217, .6); }
 
-/* --- Anti auto-zoom fokus editor/input di SEMUA viewport ---
-   Browser HP (iOS Safari & Chrome Android) auto-zoom viewport saat fokus
-   ke input/textarea berfont <16px. Mode desktop di HP membuat viewport
-   lebar (>767px) sehingga proteksi khusus mobile tidak aktif dan zoom
-   ekstrem tetap terjadi saat textarea Monaco diklik. Karena itu font
-   form/editor dipaksa >=16px tanpa syarat lebar layar.
-   touch-action manipulation mematikan double-tap zoom; pinch-zoom
-   aksesibilitas tetap jalan (user-scalable tidak dimatikan). */
+/* --- Anti auto-zoom fokus editor/input, tampilan tetap normal ---
+   Browser HP auto-zoom saat fokus ke input berfont fisik <16px. Di Chrome
+   Android mode desktop viewport ~980px diskalakan ke layar ~390px, jadi
+   font visual harus tetap 16px CSS (wajar seperti desktop) sementara font
+   TERHITUNG dibuat besar + kompensasi `zoom` agar tampil kembali normal.
+   Lihat src/lib/zoom.ts. touch-action manipulation mematikan double-tap
+   zoom. */
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 html, body, button, a, input, select, textarea, label,
 .btn-primary, .btn-ghost, .icon-btn, .nav-item, .editor-host,
 .editor-host .monaco-editor, .editor-host .monaco-editor textarea {
   touch-action: manipulation;
 }
-/* !important untuk mengalahkan utility text-xs/text-sm pada input */
-input, textarea, select, .input {
-  font-size: var(--touch-input-font, 16px) !important;
+/* Font visual form 16px di semua viewport; !important mengalahkan utility
+   text-xs/text-sm pada input. Class .input pada tombol BUKAN form control,
+   jadi tidak ikut dibesarkan. */
+input, textarea, select {
+  font-size: 16px !important;
 }
+button.input { font-size: 1rem; }
+/* Textarea tersembunyi Monaco: font terhitung besar (anti zoom fokus),
+   baris kode visual tidak berubah karena textarea ini tidak terlihat. */
 .editor-host .monaco-editor textarea {
-  font-size: var(--touch-input-font, 16px) !important;
+  font-size: var(--focus-font, 16px) !important;
+}
+/* Mode desktop sentuh: input/select terlihat memakai font terhitung besar
+   + zoom kompensasi, sehingga kotak/teks tampil ukuran desktop normal.
+   Checkbox/radio/range/file tidak memicu zoom teks dan tidak diubah. */
+html.touch-desktop input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='hidden']),
+html.touch-desktop select,
+html.touch-desktop textarea:not(.inputarea) {
+  font-size: var(--focus-font, 16px) !important;
+  zoom: var(--focus-zoom, 1);
+}
+/* Kompensasi geometri .input agar tinggi/padding/radius visual sama seperti
+   desktop normal (zoom mengecilkan semuanya secara proporsional). */
+html.touch-desktop input.input,
+html.touch-desktop select.input {
+  min-height: calc(2.75rem / var(--focus-zoom, 1));
+  padding: calc(.65rem / var(--focus-zoom, 1)) calc(.9rem / var(--focus-zoom, 1)) !important;
+  border-radius: calc(14px / var(--focus-zoom, 1));
+}
+/* Padding kiri khusus ikon pencarian tetap proporsional. */
+html.touch-desktop input.input.\!pl-9 {
+  padding-left: calc(2.25rem / var(--focus-zoom, 1)) !important;
+}
+/* Lebar tetap/minimum ikut dikompensasi agar tampil sesuai ukuran aslinya. */
+html.touch-desktop input.w-36,
+html.touch-desktop select.w-36 {
+  width: calc(9rem / var(--focus-zoom, 1)) !important;
+}
+html.touch-desktop input.min-w-64,
+html.touch-desktop select.min-w-64 {
+  min-width: calc(16rem / var(--focus-zoom, 1)) !important;
 }
 @media (max-width: 767px) {
   /* Layout stabil saat keyboard virtual muncul: pakai dvh + cegah

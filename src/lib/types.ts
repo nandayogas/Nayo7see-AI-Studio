@@ -1,6 +1,6 @@
 export type Page =
   | 'dashboard' | 'projects' | 'workspace' | 'agent'
-  | 'mcp' | 'history' | 'checkpoints' | 'settings';
+  | 'mcp' | 'github' | 'history' | 'checkpoints' | 'settings';
 
 export interface ProjectFile {
   id: string;

@@ -12,7 +12,7 @@ try {
   document.documentElement.dataset.theme = 'dark';
 }
 
-// Font editor/input diskalakan untuk Chrome Android mode desktop (anti auto-zoom fokus).
+// Anti auto-zoom fokus Chrome Android mode desktop tanpa membesarkan tampilan.
 installTouchFontGuard();
 
 createRoot(document.getElementById('root')!).render(
