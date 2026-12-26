@@ -1,4 +1,4 @@
-import type { Project, ProjectFile } from './types';
+import type { Project, ProjectFile, StudioState } from './types';
 import { uid } from './types';
 
 /**
@@ -231,3 +231,43 @@ export function applyCloudFileEvent(
 }
 
 export const newLocalFileId = (): string => uid();
+
+/**
+ * Tanda tangan seluruh data yang ditampilkan menu. Sinkronisasi latar
+ * membandingkannya sebelum setState: bila sama, sync adalah no-op total
+ * (tanpa render ulang, tanpa kedipan, tanpa tulis localStorage).
+ * Urutan koleksi dinormalisasi agar urutan baris cloud tidak dianggap
+ * perubahan; isi file ikut dihitung agar edit Claude terdeteksi.
+ */
+export function studioDataSignature(
+  state: Pick<StudioState,
+    'projects' | 'tasks' | 'checkpoints' | 'activities' | 'tokens' | 'versions'>,
+): string {
+  const byId = <T extends { id: string }>(items: T[]): T[] =>
+    [...items].sort((a, b) => a.id.localeCompare(b.id));
+  return JSON.stringify([
+    byId(state.projects).map((p) => [
+      p.id, p.cloudId ?? null, p.name, p.description, p.updatedAt,
+      [...p.files]
+        .sort((a, b) => a.path.localeCompare(b.path))
+        .map((f) => [f.path, f.revision, f.content]),
+    ]),
+    byId(state.tasks).map((t) => [
+      t.id, t.projectId, t.title, t.instruction, t.status,
+      t.filesModified, t.completedSteps, t.pendingSteps, t.updatedAt,
+    ]),
+    byId(state.checkpoints).map((c) => [
+      c.id, c.projectId, c.title, c.instruction, c.snapshot,
+      c.completedWork, c.pendingWork, c.knownErrors, c.resumeInstructions,
+    ]),
+    byId(state.activities).map((a) => [
+      a.id, a.projectId, a.kind, a.title, a.detail, a.status, a.createdAt,
+    ]),
+    byId(state.tokens).map((t) => [
+      t.id, t.label, t.tokenHash, t.prefix, t.expiresAt, t.revokedAt, t.lastUsedAt,
+    ]),
+    byId(state.versions).map((v) => [
+      v.id, v.projectId, v.path, v.revision, v.content, v.source,
+    ]),
+  ]);
+}

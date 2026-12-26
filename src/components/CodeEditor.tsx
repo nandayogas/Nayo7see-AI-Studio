@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import * as monaco from 'monaco-editor';
 import editorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
 import jsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker';
@@ -52,26 +52,11 @@ interface Props {
  * realtime, restore, import) replaces the model only when the buffer is clean;
  * a dirty buffer is never silently overwritten — App surfaces the conflict.
  */
-/** True saat viewport sempit (HP). Font editor <16px memicu auto-zoom
- *  browser mobile begitu editor disentuh/fokus, jadi di mobile font
- *  efektif dipaksa minimal 16px; setting user tetap dihormati di desktop. */
-function useIsMobileViewport(): boolean {
-  const [mobile, setMobile] = useState(
-    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches,
-  );
-  useEffect(() => {
-    const mq = window.matchMedia('(max-width: 767px)');
-    const onChangeMq = (e: MediaQueryListEvent) => setMobile(e.matches);
-    setMobile(mq.matches);
-    mq.addEventListener('change', onChangeMq);
-    return () => mq.removeEventListener('change', onChangeMq);
-  }, []);
-  return mobile;
-}
-
 export default function CodeEditor({ fileKey, path, content, revision, fontSize, aiTyping, onAiTypingDone, onChange, onCursor, onReady }: Props) {
-  const isMobile = useIsMobileViewport();
-  const effectiveFontSize = isMobile ? Math.max(fontSize, 16) : fontSize;
+  // Font editor minimal 16px di SEMUA viewport: browser HP auto-zoom
+  // viewport saat textarea Monaco berfont <16px disentuh, dan mode desktop
+  // di HP membuat viewport lebar sehingga syarat lebar layar tidak cukup.
+  const effectiveFontSize = Math.max(fontSize, 16);
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const stateRef = useRef({ content, revision, dirty: false });
@@ -91,6 +76,7 @@ export default function CodeEditor({ fileKey, path, content, revision, fontSize,
       fontSize: effectiveFontSize,
       minimap: { enabled: false },
       automaticLayout: true,
+      mouseWheelZoom: false,
       scrollBeyondLastLine: false,
       wordWrap: 'on',
       padding: { top: 14, bottom: 14 },

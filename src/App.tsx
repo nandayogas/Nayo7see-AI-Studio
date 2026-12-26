@@ -5,6 +5,7 @@ import {
   Maximize2, Monitor, Tablet, Smartphone, ChevronDown, FileCode2, FilePlus2, Download, Upload,
   CheckCircle2, AlertTriangle, Info, XCircle, Crown, Sparkles, KeyRound, ShieldCheck, LogOut,
   ArrowLeft, Pencil, Files, GitCompareArrows, RotateCcw, TerminalSquare, Activity, CircleDot, Sun, Moon,
+  Folder, FolderOpen, FolderPlus, FolderInput, ChevronRight,
 } from 'lucide-react';
 import CodeEditor, { type AiTypingRequest, type EditorActions } from './components/CodeEditor';
 import type {
@@ -21,13 +22,19 @@ import { supabase, supabaseConfigured } from './lib/supabase';
 import { googleLoginErrorMessage, googleRedirectTo, oauthCallbackError } from './lib/auth';
 import {
   applyCloudFileEvent, applyCloudProjectEvent, cloudIdOf, diffProjects,
-  mergeCloudProjects, projectSignature, type CloudFileRow, type CloudProjectRow,
+  mergeCloudProjects, projectSignature, studioDataSignature,
+  type CloudFileRow, type CloudProjectRow,
 } from './lib/sync';
 import {
   mergeCloudActivities, mergeCloudCheckpoints, mergeCloudTasks, mergeCloudTokens,
   mergeCloudVersions, type CloudActivityRow, type CloudCheckpointRow,
   type CloudTaskRow, type CloudTokenRow, type CloudVersionRow,
 } from './lib/cloudData';
+import {
+  buildFileTree, collectFolderPaths, folderAncestors, isUnderFolder, moveFileInFiles,
+  normalizePath, parentFolder, remapFolderPath, renameFileInFiles, renameFolderInFiles,
+  GITKEEP, type PathRemapResult, type TreeNode,
+} from './lib/tree';
 
 const NAV: { page: Page; label: string; icon: typeof LayoutDashboard }[] = [
   { page: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -94,6 +101,9 @@ export default function App() {
   const [authMessage, setAuthMessage] = useState('');
   const [googleBusy, setGoogleBusy] = useState(false);
   const [legalPage, setLegalPage] = useState<'privacy' | 'terms' | null>(null);
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
+  const [selectedFolder, setSelectedFolder] = useState('');
+  const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
 
   function legalFooter() {
     return (
@@ -144,6 +154,7 @@ export default function App() {
   const lastPushedRef = useRef<Map<string, string>>(new Map());
   const prevProjectsRef = useRef<Project[]>([]);
   const syncBusyRef = useRef(false);
+  const syncQueuedRef = useRef(false);
   const stateRef = useRef(state);
   stateRef.current = state;
   const buffersRef = useRef(buffers);
@@ -163,6 +174,10 @@ export default function App() {
   const hasSyncedOnceRef = useRef(false);
   const syncScheduleRef = useRef<number | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
+  const treeProjectRef = useRef<string | null>(null);
+  const knownFoldersRef = useRef<Set<string>>(new Set());
+  // Path yang dihapus/diganti nama lokal dan belum terhapus di cloud.
+  const pendingRemovedRef = useRef<Map<string, Set<string>>>(new Map());
 
   const project = useMemo(
     () => state.projects.find((p) => p.id === state.activeProjectId) ?? state.projects[0] ?? null,
@@ -177,6 +192,36 @@ export default function App() {
         .map(([path]) => path),
     );
   }, [buffers, project]);
+
+  // Pohon explorer: project baru -> semua folder terbuka; folder yang baru
+  // muncul (buatan user atau Claude via MCP) otomatis terbuka, folder yang
+  // ditutup user tidak dibuka paksa lagi.
+  useEffect(() => {
+    if (!project) return;
+    const folders = collectFolderPaths(project.files);
+    if (treeProjectRef.current !== project.id) {
+      treeProjectRef.current = project.id;
+      knownFoldersRef.current = new Set(folders);
+      setExpandedFolders(new Set(folders));
+      setSelectedFolder('');
+      return;
+    }
+    const fresh = folders.filter((folder) => !knownFoldersRef.current.has(folder));
+    knownFoldersRef.current = new Set(folders);
+    if (fresh.length > 0) {
+      setExpandedFolders((prev) => new Set([...prev, ...fresh]));
+    }
+  }, [project]);
+
+  // Folder berisi file aktif selalu terbuka saat file dibuka.
+  useEffect(() => {
+    const ancestors = folderAncestors(activePath);
+    if (ancestors.length === 0) return;
+    setExpandedFolders((prev) => {
+      if (ancestors.every((folder) => prev.has(folder))) return prev;
+      return new Set([...prev, ...ancestors]);
+    });
+  }, [activePath]);
 
   const log = useCallback((level: ConsoleEntry['level'], message: string) => {
     setConsoleLogs((prev) => [...prev.slice(-299), { id: uid(), level, message, createdAt: Date.now() }]);
@@ -198,7 +243,9 @@ export default function App() {
   }, [update]);
 
   // ---- sinkronisasi cloud: muat saat login, unggah lokal, dorong perubahan ----
-  const uploadProject = useCallback(async (projectToUpload: Project, userId: string): Promise<Project> => {
+  const uploadProject = useCallback(async (
+    projectToUpload: Project, userId: string, removedPaths: string[] = [],
+  ): Promise<Project> => {
     if (!supabase) return projectToUpload;
     const existingCloudId = cloudIdOf(projectToUpload);
     let cloudId = existingCloudId;
@@ -227,16 +274,16 @@ export default function App() {
       );
       if (error) throw new Error(error.message);
     }
-    // Hapus file cloud yang sudah dihapus lokal (hanya yang pernah kita kenal,
-    // agar file baru dari Claude yang belum termuat tidak ikut terhapus).
-    const knownPaths = prevProjectsRef.current.find((p) => p.id === projectToUpload.id)
-      ?.files.map((f) => f.path) ?? [];
-    const removedPaths = knownPaths.filter(
+    // Hapus path lama yang dihapus/diganti nama/dipindah lokal (diff snapshot
+    // persis, jadi file baru dari Claude yang belum termuat tidak ikut
+    // terhapus). Path yang sudah ada lagi di project tidak dihapus.
+    const toDelete = removedPaths.filter(
       (path) => !projectToUpload.files.some((f) => f.path === path),
     );
-    if (removedPaths.length > 0) {
-      await supabase.from('project_files').delete()
-        .eq('project_id', cloudId).eq('owner_id', userId).in('path', removedPaths);
+    if (toDelete.length > 0) {
+      const { error } = await supabase.from('project_files').delete()
+        .eq('project_id', cloudId).eq('owner_id', userId).in('path', toDelete);
+      if (error) throw new Error(error.message);
     }
     return { ...projectToUpload, cloudId };
   }, []);
@@ -262,9 +309,17 @@ export default function App() {
   }, []);
 
   const syncFromCloud = useCallback(async (userId: string) => {
-    if (!supabase || syncBusyRef.current) return;
+    if (!supabase) return;
+    if (syncBusyRef.current) {
+      // Satu antrean saja: permintaan selama sync berjalan tidak hilang,
+      // tapi query tidak pernah berjalan paralel.
+      syncQueuedRef.current = true;
+      return;
+    }
     syncBusyRef.current = true;
-    setSyncing(true);
+    // Indikator hanya untuk muatan pertama; sinkronisasi latar agresif
+    // berjalan senyap agar tidak ada kedipan spinner.
+    if (!hasSyncedOnceRef.current) setSyncing(true);
     try {
       const [projectsRes, filesRes, tasksRes, checkpointsRes, activitiesRes, tokensRes, versionsRes] =
         await Promise.all([
@@ -317,29 +372,42 @@ export default function App() {
           }
         }
       }
-      update((s) => ({
-        ...s,
+      // Semua menu ikut ter-refresh: task, checkpoint, aktivitas, token,
+      // dan versi file digabung dari cloud tanpa mereset input/scroll/tab.
+      const current = stateRef.current;
+      const nextData = {
         projects: merged,
-        // Semua menu ikut ter-refresh: task, checkpoint, aktivitas, token,
-        // dan versi file digabung dari cloud tanpa mereset input/scroll/tab.
-        tasks: tasksRes.error ? s.tasks
-          : mergeCloudTasks(s.tasks, (tasksRes.data ?? []) as CloudTaskRow[], merged),
-        checkpoints: checkpointsRes.error ? s.checkpoints
-          : mergeCloudCheckpoints(s.checkpoints, (checkpointsRes.data ?? []) as CloudCheckpointRow[], merged),
-        activities: activitiesRes.error ? s.activities
-          : mergeCloudActivities(s.activities, (activitiesRes.data ?? []) as CloudActivityRow[], merged),
-        tokens: tokensRes.error ? s.tokens
-          : mergeCloudTokens(s.tokens, (tokensRes.data ?? []) as CloudTokenRow[]),
-        versions: versionsRes.error ? s.versions
-          : mergeCloudVersions(s.versions, (versionsRes.data ?? []) as CloudVersionRow[], merged),
-        activeProjectId: merged.some((p) => p.id === s.activeProjectId)
-          ? s.activeProjectId : (merged[0]?.id ?? null),
-      }));
+        tasks: tasksRes.error ? current.tasks
+          : mergeCloudTasks(current.tasks, (tasksRes.data ?? []) as CloudTaskRow[], merged),
+        checkpoints: checkpointsRes.error ? current.checkpoints
+          : mergeCloudCheckpoints(current.checkpoints, (checkpointsRes.data ?? []) as CloudCheckpointRow[], merged),
+        activities: activitiesRes.error ? current.activities
+          : mergeCloudActivities(current.activities, (activitiesRes.data ?? []) as CloudActivityRow[], merged),
+        tokens: tokensRes.error ? current.tokens
+          : mergeCloudTokens(current.tokens, (tokensRes.data ?? []) as CloudTokenRow[]),
+        versions: versionsRes.error ? current.versions
+          : mergeCloudVersions(current.versions, (versionsRes.data ?? []) as CloudVersionRow[], merged),
+      };
+      const nextActiveProjectId = merged.some((p) => p.id === current.activeProjectId)
+        ? current.activeProjectId : (merged[0]?.id ?? null);
+      // Tanpa kedipan: data sama -> no-op total, tanpa setState/render ulang.
+      const unchanged = studioDataSignature(nextData) === studioDataSignature(current)
+        && nextActiveProjectId === current.activeProjectId;
+      if (!unchanged) {
+        update((s) => ({ ...s, ...nextData, activeProjectId: nextActiveProjectId }));
+      }
       hasSyncedOnceRef.current = true;
-      setLastSyncAt(Date.now());
-      prevProjectsRef.current = merged;
+      // Jam sinkronisasi hanya diperbarui saat menitnya berganti.
+      setLastSyncAt((prev) => {
+        const now = Date.now();
+        return prev !== null && Math.floor(prev / 60_000) === Math.floor(now / 60_000)
+          ? prev : now;
+      });
+      prevProjectsRef.current = unchanged ? current.projects : merged;
       for (const item of toUpload) {
-        const uploaded = await uploadProject(item, userId);
+        const pending = [...(pendingRemovedRef.current.get(item.id) ?? [])];
+        const uploaded = await uploadProject(item, userId, pending);
+        pendingRemovedRef.current.delete(item.id);
         lastPushedRef.current.set(item.id, projectSignature(uploaded));
         if (uploaded.cloudId !== item.cloudId) {
           update((s) => ({
@@ -356,6 +424,10 @@ export default function App() {
     } finally {
       syncBusyRef.current = false;
       setSyncing(false);
+      if (syncQueuedRef.current) {
+        syncQueuedRef.current = false;
+        void syncFromCloud(userId);
+      }
     }
   }, [log, update, uploadProject, maybeStartAiTyping]);
 
@@ -363,15 +435,19 @@ export default function App() {
   useEffect(() => {
     if (!authUserId) {
       lastPushedRef.current = new Map();
+      pendingRemovedRef.current = new Map();
       return;
     }
     prevProjectsRef.current = stateRef.current.projects;
     void syncFromCloud(authUserId);
-    // Cadangan bila realtime tabel projects belum aktif di database user:
-    // segarkan saat tab kembali fokus dan berkala tiap 30 detik.
+    // Realtime jalur utama; cadangan agresif tiap 6 detik selama tab
+    // terlihat (berhenti saat tersembunyi) + segarkan saat fokus kembali.
+    // Sync tanpa perubahan adalah no-op, jadi interval rapat tidak berkedip.
     const onFocus = () => { void syncFromCloud(authUserId); };
     const onVisible = () => { if (!document.hidden) onFocus(); };
-    const timer = setInterval(onFocus, 30_000);
+    const timer = setInterval(() => {
+      if (!document.hidden) void syncFromCloud(authUserId);
+    }, 6_000);
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
@@ -391,6 +467,21 @@ export default function App() {
     }
     const prev = prevProjectsRef.current;
     const { changed, deletedCloudIds } = diffProjects(prev, state.projects, lastPushedRef.current);
+    // Catat path yang hilang dari snapshot (hapus/rename/pindah folder/file)
+    // agar baris cloud lamanya ikut terhapus saat push; path yang muncul lagi
+    // (dibuat ulang/dari Claude) dicabut dari antrean hapus.
+    for (const next of state.projects) {
+      const pending = pendingRemovedRef.current.get(next.id) ?? new Set<string>();
+      const before = prev.find((p) => p.id === next.id);
+      if (before) {
+        for (const file of before.files) {
+          if (!next.files.some((f) => f.path === file.path)) pending.add(file.path);
+        }
+      }
+      for (const file of next.files) pending.delete(file.path);
+      if (pending.size > 0) pendingRemovedRef.current.set(next.id, pending);
+      else pendingRemovedRef.current.delete(next.id);
+    }
     prevProjectsRef.current = state.projects;
     if (changed.length === 0 && deletedCloudIds.length === 0) return;
     const client = supabase;
@@ -401,7 +492,9 @@ export default function App() {
         }
         for (const item of changed) {
           try {
-            const uploaded = await uploadProject(item, authUserId);
+            const pending = [...(pendingRemovedRef.current.get(item.id) ?? [])];
+            const uploaded = await uploadProject(item, authUserId, pending);
+            pendingRemovedRef.current.delete(item.id);
             lastPushedRef.current.set(item.id, projectSignature(uploaded));
             if (uploaded.cloudId !== item.cloudId) {
               update((s) => ({
@@ -497,13 +590,19 @@ export default function App() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, (payload) => {
         const row = (payload.eventType === 'DELETE' ? payload.old : payload.new) as CloudProjectRow;
         if (!row?.id) return;
-        update((s) => {
-          const projects = applyCloudProjectEvent(s.projects, payload.eventType, row);
-          projects.forEach((p) => {
+        const nextProjects = applyCloudProjectEvent(
+          stateRef.current.projects, payload.eventType, row,
+        );
+        // Gema/tanpa perubahan: jangan setState agar UI tidak berkedip.
+        const signatureOf = (list: Project[]) => list
+          .map((p) => `${p.id}|${cloudIdOf(p) ?? ''}|${p.name}|${p.description}`)
+          .sort().join('\n');
+        if (signatureOf(nextProjects) !== signatureOf(stateRef.current.projects)) {
+          nextProjects.forEach((p) => {
             if (cloudIdOf(p) === row.id) lastPushedRef.current.set(p.id, projectSignature(p));
           });
-          return { ...s, projects };
-        });
+          update((s) => ({ ...s, projects: nextProjects }));
+        }
         if (payload.eventType === 'INSERT') {
           // File project baru menyusul: muat ulang snapshot agar explorer lengkap.
           void syncFromCloud(authUserId);
@@ -788,42 +887,278 @@ export default function App() {
     });
   }
 
-  function createFile() {
+  /** Terapkan hasil rename/pindah file/folder ke state + tab/buffer/pohon. */
+  function applyPathRemap(result: PathRemapResult, title: string, kind: string) {
     if (!project) return;
-    const path = window.prompt('Path file baru (contoh: about.html, css/theme.css):');
-    if (!path?.trim()) return;
-    const clean = path.trim().replace(/^\//, '');
-    if (clean.split('/').some((p) => p === '..' || p === '')) {
+    const remap = (path: string): string =>
+      result.moved.find((m) => m.from === path)?.to ?? path;
+    // Penanda .gitkeep folder tujuan yang kini berisi file asli dibersihkan.
+    const gitkeeps = new Set(result.moved.flatMap((m) =>
+      folderAncestors(m.to).map((folder) => `${folder}/${GITKEEP}`)));
+    const files = result.files.filter(
+      (f) => !(gitkeeps.has(f.path) && !result.moved.some((m) => m.to === f.path)),
+    );
+    update((s) => ({
+      ...s,
+      projects: s.projects.map((p) => (p.id !== project.id ? p : {
+        ...p, updatedAt: Date.now(), files,
+      })),
+    }));
+    setOpenTabs((prev) => [...new Set(prev.map(remap))]);
+    setBuffers((prev) => Object.fromEntries(
+      Object.entries(prev).map(([path, content]) => [remap(path), content]),
+    ));
+    setActivePath((prev) => remap(prev));
+    setExpandedFolders((prev) => new Set([...prev].map((folder) => {
+      const hit = result.moved
+        .map((m) => ({ from: parentFolder(m.from), to: parentFolder(m.to) }))
+        .find((pair) => pair.from && isUnderFolder(folder, pair.from));
+      return hit ? remapFolderPath(folder, hit.from, hit.to) : folder;
+    })));
+    setSelectedFolder((prev) => {
+      const hit = result.moved
+        .map((m) => ({ from: parentFolder(m.from), to: parentFolder(m.to) }))
+        .find((pair) => pair.from && isUnderFolder(prev, pair.from));
+      return hit ? remapFolderPath(prev, hit.from, hit.to) : prev;
+    });
+    log('success', title);
+    addActivity({ projectId: project.id, kind, title, detail: '', status: 'ok' });
+  }
+
+  function createFile(folder: string = selectedFolder) {
+    if (!project) return;
+    const input = window.prompt(
+      'Path file baru (contoh: about.html, css/theme.css):',
+      folder ? `${folder}/` : '',
+    );
+    if (!input?.trim()) return;
+    const clean = normalizePath(input);
+    if (!clean) {
       window.alert('Path tidak valid.');
       return;
     }
     if (project.files.some((f) => f.path === clean)) {
       window.alert('File sudah ada.');
+      openFile(clean);
       return;
     }
+    if (project.files.some((f) => isUnderFolder(f.path, clean))) {
+      window.alert('Path itu sudah dipakai folder.');
+      return;
+    }
+    if (folderAncestors(clean).some((a) => project.files.some((f) => f.path === a))) {
+      window.alert('Salah satu folder induknya adalah file.');
+      return;
+    }
+    const gitkeeps = new Set(folderAncestors(clean).map((a) => `${a}/${GITKEEP}`));
     update((s) => ({
       ...s,
       projects: s.projects.map((p) => p.id !== project.id ? p : {
-        ...p, updatedAt: Date.now(), files: [...p.files, makeFile(clean, '')],
+        ...p,
+        updatedAt: Date.now(),
+        files: [...p.files.filter((f) => !gitkeeps.has(f.path)), makeFile(clean, '')],
       }),
     }));
+    setSelectedFolder(parentFolder(clean));
     openFile(clean);
     addActivity({ projectId: project.id, kind: 'file_created', title: `File dibuat: ${clean}`, detail: '', status: 'ok' });
   }
 
-  function deleteActiveFile() {
-    if (!project || !activeFile) return;
-    if (!window.confirm(`Hapus file ${activeFile.path}? Versi tersimpan tetap ada di history.`)) return;
-    const path = activeFile.path;
+  function createFolder(folder: string = selectedFolder) {
+    if (!project) return;
+    const input = window.prompt(
+      'Path folder baru (contoh: src/components):',
+      folder ? `${folder}/` : '',
+    );
+    if (!input?.trim()) return;
+    const clean = normalizePath(input);
+    if (!clean) {
+      window.alert('Path folder tidak valid.');
+      return;
+    }
+    if (project.files.some((f) => f.path === clean)) {
+      window.alert('Path itu sudah dipakai file.');
+      return;
+    }
+    if (project.files.some((f) => isUnderFolder(f.path, clean))) {
+      window.alert('Folder sudah ada.');
+      setSelectedFolder(clean);
+      return;
+    }
+    if (folderAncestors(clean).some((a) => project.files.some((f) => f.path === a))) {
+      window.alert('Salah satu folder induknya adalah file.');
+      return;
+    }
+    // Folder kosong = file penanda .gitkeep: ikut sinkron cloud + terlihat
+    // MCP/Claude tanpa tabel folder baru, disembunyikan pohon bila ada isi.
+    const gitkeeps = new Set(folderAncestors(clean).map((a) => `${a}/${GITKEEP}`));
     update((s) => ({
       ...s,
       projects: s.projects.map((p) => p.id !== project.id ? p : {
-        ...p, updatedAt: Date.now(), files: p.files.filter((f) => f.path !== path),
+        ...p,
+        updatedAt: Date.now(),
+        files: [...p.files.filter((f) => !gitkeeps.has(f.path)), makeFile(`${clean}/${GITKEEP}`, '')],
+      }),
+    }));
+    setSelectedFolder(clean);
+    log('success', `Folder dibuat: ${clean}`);
+    addActivity({ projectId: project.id, kind: 'folder_created', title: `Folder dibuat: ${clean}`, detail: '', status: 'ok' });
+  }
+
+  function renameFile(path: string) {
+    if (!project) return;
+    const input = window.prompt('Path baru file:', path);
+    if (!input?.trim()) return;
+    const clean = normalizePath(input);
+    if (!clean) {
+      window.alert('Path tidak valid.');
+      return;
+    }
+    if (clean === path) return;
+    const result = renameFileInFiles(project.files, path, clean);
+    if (!result) {
+      window.alert('Path tujuan bentrok dengan file/folder yang sudah ada.');
+      return;
+    }
+    applyPathRemap(result, `File diganti nama: ${path} → ${clean}`, 'file_renamed');
+  }
+
+  function moveFile(path: string, targetFolder?: string) {
+    if (!project) return;
+    let target = targetFolder;
+    if (target === undefined) {
+      const input = window.prompt(
+        'Pindah ke folder (kosongkan untuk root):', parentFolder(path),
+      );
+      if (input === null) return;
+      target = input.trim() ? normalizePath(input) ?? undefined : '';
+      if (target === undefined) {
+        window.alert('Path folder tidak valid.');
+        return;
+      }
+    }
+    if (target === parentFolder(path)) return;
+    const result = moveFileInFiles(project.files, path, target);
+    if (!result) {
+      window.alert('File dengan nama sama sudah ada di folder tujuan.');
+      return;
+    }
+    applyPathRemap(
+      result,
+      `File dipindah: ${path} → ${result.moved[0].to}`,
+      'file_moved',
+    );
+  }
+
+  function deleteFile(path: string) {
+    if (!project) return;
+    if (!window.confirm(`Hapus file ${path}? Versi tersimpan tetap ada di history.`)) return;
+    const remaining = project.files.filter((f) => f.path !== path);
+    update((s) => ({
+      ...s,
+      projects: s.projects.map((p) => p.id !== project.id ? p : {
+        ...p, updatedAt: Date.now(), files: remaining,
       }),
     }));
     closeTab(path);
+    setBuffers((prev) => {
+      const next = { ...prev };
+      delete next[path];
+      return next;
+    });
+    if (activePath === path) {
+      setActivePath(remaining.find((f) => f.path === 'index.html')?.path
+        ?? remaining[0]?.path ?? 'index.html');
+    }
     log('warn', `File dihapus: ${path}`);
     addActivity({ projectId: project.id, kind: 'file_deleted', title: `File dihapus: ${path}`, detail: '', status: 'warn' });
+  }
+
+  function deleteActiveFile() {
+    if (activeFile) deleteFile(activeFile.path);
+  }
+
+  function renameFolder(folder: string) {
+    if (!project) return;
+    const input = window.prompt('Path baru folder:', folder);
+    if (!input?.trim()) return;
+    const clean = normalizePath(input);
+    if (!clean) {
+      window.alert('Path folder tidak valid.');
+      return;
+    }
+    if (clean === folder) return;
+    const result = renameFolderInFiles(project.files, folder, clean);
+    if (!result) {
+      window.alert('Folder tujuan bentrok atau berada di dalam folder itu sendiri.');
+      return;
+    }
+    applyPathRemap(result, `Folder diganti nama: ${folder} → ${clean}`, 'folder_renamed');
+    setSelectedFolder(clean);
+  }
+
+  function moveFolder(folder: string, targetParent: string) {
+    if (!project) return;
+    const name = folder.split('/').pop() ?? folder;
+    const to = targetParent ? `${targetParent}/${name}` : name;
+    if (to === folder) return;
+    const result = renameFolderInFiles(project.files, folder, to);
+    if (!result) {
+      window.alert('Folder tujuan bentrok atau berada di dalam folder itu sendiri.');
+      return;
+    }
+    applyPathRemap(result, `Folder dipindah: ${folder} → ${to}`, 'folder_moved');
+    setSelectedFolder(to);
+  }
+
+  function deleteFolder(folder: string) {
+    if (!project) return;
+    const inside = project.files.filter((f) => isUnderFolder(f.path, folder));
+    const realCount = inside.filter((f) => !f.path.endsWith(`/${GITKEEP}`)).length;
+    if (!window.confirm(
+      `Hapus folder ${folder} beserta ${realCount} file di dalamnya? Tindakan ini tersinkron ke cloud.`,
+    )) return;
+    const removed = new Set(inside.map((f) => f.path));
+    const remaining = project.files.filter((f) => !removed.has(f.path));
+    update((s) => ({
+      ...s,
+      projects: s.projects.map((p) => p.id !== project.id ? p : {
+        ...p, updatedAt: Date.now(), files: remaining,
+      }),
+    }));
+    setOpenTabs((prev) => prev.filter((path) => !removed.has(path)));
+    setBuffers((prev) => Object.fromEntries(
+      Object.entries(prev).filter(([path]) => !removed.has(path)),
+    ));
+    if (removed.has(activePath)) {
+      setActivePath(remaining.find((f) => f.path === 'index.html')?.path
+        ?? remaining[0]?.path ?? 'index.html');
+    }
+    setSelectedFolder(parentFolder(folder));
+    log('warn', `Folder dihapus: ${folder} (${realCount} file)`);
+    addActivity({
+      projectId: project.id, kind: 'folder_deleted',
+      title: `Folder dihapus: ${folder}`, detail: `${realCount} file`, status: 'warn',
+    });
+  }
+
+  function toggleFolder(folder: string) {
+    setSelectedFolder(folder);
+    setExpandedFolders((prev) => {
+      const next = new Set(prev);
+      if (next.has(folder)) next.delete(folder);
+      else next.add(folder);
+      return next;
+    });
+  }
+
+  function onTreeDrop(targetFolder: string, event: React.DragEvent) {
+    event.preventDefault();
+    event.stopPropagation();
+    setDragOverFolder(null);
+    const payload = event.dataTransfer.getData('text/plain');
+    if (payload.startsWith('file:')) moveFile(payload.slice(5), targetFolder);
+    else if (payload.startsWith('folder:')) moveFolder(payload.slice(7), targetFolder);
   }
 
   function restoreVersion(path: string, content: string, revision: number) {
@@ -1079,6 +1414,10 @@ export default function App() {
     const q = fileSearch.toLowerCase();
     const hits: { path: string; line: number; text: string }[] = [];
     project.files.forEach((f) => {
+      // Nama/path file ikut dicari, jadi file di dalam folder ketemu juga.
+      if (f.path.toLowerCase().includes(q) && hits.length < 40) {
+        hits.push({ path: f.path, line: 1, text: f.path });
+      }
       (buffers[f.path] ?? f.content).split('\n').forEach((line, i) => {
         if (line.toLowerCase().includes(q) && hits.length < 40) {
           hits.push({ path: f.path, line: i + 1, text: line.trim().slice(0, 120) });
@@ -1244,6 +1583,99 @@ export default function App() {
     );
   }
 
+  function renderTreeNodes(nodes: TreeNode[], depth: number): React.ReactNode {
+    return nodes.map((node) => {
+      const indent = { paddingLeft: `${6 + depth * 14}px` };
+      if (node.kind === 'folder') {
+        const open = expandedFolders.has(node.path);
+        const selected = selectedFolder === node.path;
+        return (
+          <div key={`folder:${node.path}`} className="tree-item">
+            <div
+              role="button"
+              tabIndex={0}
+              draggable
+              title={node.path}
+              style={indent}
+              onClick={() => toggleFolder(node.path)}
+              onKeyDown={(e) => { if (e.key === 'Enter') toggleFolder(node.path); }}
+              onDragStart={(e) => e.dataTransfer.setData('text/plain', `folder:${node.path}`)}
+              onDragOver={(e) => { e.preventDefault(); setDragOverFolder(node.path); }}
+              onDragLeave={() => setDragOverFolder((cur) => (cur === node.path ? null : cur))}
+              onDrop={(e) => onTreeDrop(node.path, e)}
+              className={`group flex w-full cursor-pointer items-center gap-1 rounded-lg py-1.5 pr-1 text-left font-mono text-xs transition-colors ${
+                dragOverFolder === node.path
+                  ? 'bg-accent/25 outline outline-1 outline-accent'
+                  : selected ? 'bg-peach/70 font-bold' : 'hover:bg-white/70'}`}
+            >
+              <ChevronRight size={13} className={`shrink-0 text-sub transition-transform ${open ? 'rotate-90' : ''}`} />
+              {open
+                ? <FolderOpen size={14} className="shrink-0 text-accent" />
+                : <Folder size={14} className="shrink-0 text-accent" />}
+              <span className="min-w-0 flex-1 truncate">{node.name}</span>
+              <span className={`flex shrink-0 items-center transition-opacity ${
+                selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'}`}>
+                <button className="icon-btn !h-6 !w-6" title={`File baru di ${node.path}`}
+                  onClick={(e) => { e.stopPropagation(); createFile(node.path); }}>
+                  <FilePlus2 size={12} />
+                </button>
+                <button className="icon-btn !h-6 !w-6" title={`Folder baru di ${node.path}`}
+                  onClick={(e) => { e.stopPropagation(); createFolder(node.path); }}>
+                  <FolderPlus size={12} />
+                </button>
+                <button className="icon-btn !h-6 !w-6" title="Ganti nama folder"
+                  onClick={(e) => { e.stopPropagation(); renameFolder(node.path); }}>
+                  <Pencil size={12} />
+                </button>
+                <button className="icon-btn !h-6 !w-6 !text-err" title="Hapus folder"
+                  onClick={(e) => { e.stopPropagation(); deleteFolder(node.path); }}>
+                  <Trash2 size={12} />
+                </button>
+              </span>
+            </div>
+            {open && renderTreeNodes(node.children, depth + 1)}
+          </div>
+        );
+      }
+      const active = node.path === activeFile?.path;
+      return (
+        <div
+          key={`file:${node.path}`}
+          role="button"
+          tabIndex={0}
+          draggable
+          title={node.path}
+          style={indent}
+          onClick={() => { setSelectedFolder(parentFolder(node.path)); openFile(node.path); }}
+          onKeyDown={(e) => { if (e.key === 'Enter') openFile(node.path); }}
+          onDragStart={(e) => e.dataTransfer.setData('text/plain', `file:${node.path}`)}
+          className={`tree-item group flex w-full cursor-pointer items-center gap-1.5 rounded-lg py-1.5 pr-1 text-left font-mono text-xs transition-colors ${
+            active ? 'bg-peach font-bold' : 'hover:bg-white/70'}`}
+        >
+          <span className="w-[13px] shrink-0" />
+          <FileCode2 size={13} className="shrink-0 text-accent" />
+          <span className="min-w-0 flex-1 truncate">{node.name}</span>
+          {dirtyPaths.has(node.path) && <span className="h-2 w-2 shrink-0 rounded-full bg-warn" />}
+          <span className={`flex shrink-0 items-center transition-opacity ${
+            active ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'}`}>
+            <button className="icon-btn !h-6 !w-6" title="Ganti nama file"
+              onClick={(e) => { e.stopPropagation(); renameFile(node.path); }}>
+              <Pencil size={12} />
+            </button>
+            <button className="icon-btn !h-6 !w-6" title="Pindah file ke folder lain"
+              onClick={(e) => { e.stopPropagation(); moveFile(node.path); }}>
+              <FolderInput size={12} />
+            </button>
+            <button className="icon-btn !h-6 !w-6 !text-err" title="Hapus file"
+              onClick={(e) => { e.stopPropagation(); deleteFile(node.path); }}>
+              <Trash2 size={12} />
+            </button>
+          </span>
+        </div>
+      );
+    });
+  }
+
   function renderWorkspace() {
     if (!project || !activeFile) {
       return (
@@ -1318,22 +1750,27 @@ export default function App() {
               </div>
             </div>
 
-            <div className="mb-3 flex gap-3">
-              <aside className="hidden w-44 shrink-0 md:block">
+            <div className="mb-3 flex flex-col gap-3 md:flex-row">
+              <aside className="w-full shrink-0 md:w-56 lg:w-60">
                 <div className="mb-2 flex items-center justify-between">
                   <span className="text-xs font-extrabold uppercase tracking-wide text-sub">Explorer</span>
-                  <button className="icon-btn !h-7 !w-7" title="File baru" onClick={createFile}><FilePlus2 size={14} /></button>
+                  <span className="flex items-center gap-1">
+                    <button className="icon-btn !h-7 !w-7" title="File baru" onClick={() => createFile()}><FilePlus2 size={14} /></button>
+                    <button className="icon-btn !h-7 !w-7" title="Folder baru" onClick={() => createFolder()}><FolderPlus size={14} /></button>
+                  </span>
                 </div>
-                <div className="scroll-thin max-h-72 space-y-1 overflow-auto pr-1">
-                  {project.files.map((f) => (
-                    <button key={f.id} onClick={() => openFile(f.path)}
-                      className={`flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left font-mono text-xs ${
-                        f.path === activeFile.path ? 'bg-peach font-bold' : 'hover:bg-white/70'}`}>
-                      <FileCode2 size={13} className="shrink-0 text-accent" />
-                      <span className="truncate">{f.path}</span>
-                      {dirtyPaths.has(f.path) && <span className="ml-auto h-2 w-2 shrink-0 rounded-full bg-warn" />}
-                    </button>
-                  ))}
+                <div
+                  className={`scroll-thin max-h-72 overflow-auto rounded-lg pr-1 transition-colors ${
+                    dragOverFolder === '' ? 'bg-accent/15 outline outline-1 outline-accent' : ''}`}
+                  onDragOver={(e) => { e.preventDefault(); setDragOverFolder(''); }}
+                  onDragLeave={() => setDragOverFolder((cur) => (cur === '' ? null : cur))}
+                  onDrop={(e) => onTreeDrop('', e)}
+                  onClick={(e) => { if (e.target === e.currentTarget) setSelectedFolder(''); }}
+                >
+                  {renderTreeNodes(buildFileTree(project.files), 0)}
+                  {project.files.length === 0 && (
+                    <p className="px-2 py-3 text-xs text-sub">Belum ada file.</p>
+                  )}
                 </div>
                 <input className="input mt-3 !py-2 text-xs" placeholder="Search in files…"
                   value={fileSearch} onChange={(e) => setFileSearch(e.target.value)} />
@@ -1383,7 +1820,7 @@ export default function App() {
                       <X size={12} onClick={(e) => { e.stopPropagation(); closeTab(path); }} />
                     </span>
                   ))}
-                  <button className="icon-btn !h-7 !w-7 shrink-0" title="File baru" onClick={createFile}><Plus size={14} /></button>
+                  <button className="icon-btn !h-7 !w-7 shrink-0" title="File baru" onClick={() => createFile()}><Plus size={14} /></button>
                 </div>
                 <div className="h-[430px] overflow-hidden rounded-3xl bg-editor shadow-inner">
                   <CodeEditor
@@ -1785,8 +2222,8 @@ export default function App() {
               <option value="mobile">Mobile</option>
             </select>
           </label>
-          <label className="block text-sm font-bold">Ukuran font editor: {s.editorFontSize}px
-            <input type="range" min={11} max={18} value={s.editorFontSize} className="w-full"
+          <label className="block text-sm font-bold">Ukuran font editor: {Math.max(s.editorFontSize, 16)}px
+            <input type="range" min={16} max={22} value={Math.max(s.editorFontSize, 16)} className="w-full"
               onChange={(e) => patch({ editorFontSize: Number(e.target.value) })} />
           </label>
           <label className="flex items-center gap-2 text-sm font-bold">

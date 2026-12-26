@@ -133,30 +133,41 @@ body {
 :root[data-theme='dark'] .hover\:bg-white\/70:hover { background-color: rgba(109, 40, 217, .5); }
 :root[data-theme='dark'] .hover\:bg-white\/80:hover { background-color: rgba(109, 40, 217, .6); }
 
-/* --- Anti auto-zoom mobile ---
-   Browser HP (iOS Safari & Chrome Android) auto-zoom saat fokus ke
-   input/textarea berfont <16px, dan double-tap memicu zoom halaman.
-   Fix: font form/editor >=16px di mobile + touch-action manipulation
-   (mematikan double-tap zoom, pinch-zoom aksesibilitas tetap jalan). */
+/* --- Anti auto-zoom fokus editor/input di SEMUA viewport ---
+   Browser HP (iOS Safari & Chrome Android) auto-zoom viewport saat fokus
+   ke input/textarea berfont <16px. Mode desktop di HP membuat viewport
+   lebar (>767px) sehingga proteksi khusus mobile tidak aktif dan zoom
+   ekstrem tetap terjadi saat textarea Monaco diklik. Karena itu font
+   form/editor dipaksa >=16px tanpa syarat lebar layar.
+   touch-action manipulation mematikan double-tap zoom; pinch-zoom
+   aksesibilitas tetap jalan (user-scalable tidak dimatikan). */
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
-button, a, input, select, textarea, label,
-.btn-primary, .btn-ghost, .icon-btn, .nav-item, .editor-host {
+html, body, button, a, input, select, textarea, label,
+.btn-primary, .btn-ghost, .icon-btn, .nav-item, .editor-host,
+.editor-host .monaco-editor, .editor-host .monaco-editor textarea {
   touch-action: manipulation;
 }
-.editor-host .monaco-editor,
+/* !important untuk mengalahkan utility text-xs/text-sm pada input */
+input, textarea, select, .input {
+  font-size: 16px !important;
+}
 .editor-host .monaco-editor textarea {
-  touch-action: manipulation;
+  font-size: 16px !important;
 }
 @media (max-width: 767px) {
-  /* !important untuk mengalahkan utility text-xs/text-sm pada input */
-  input, textarea, select, .input {
-    font-size: 16px !important;
-  }
-  .editor-host .monaco-editor textarea {
-    font-size: 16px !important;
-  }
   /* Layout stabil saat keyboard virtual muncul: pakai dvh + cegah
      pull-to-refresh/overscroll yang bikin halaman lompat. */
   html, body, #root { height: 100dvh; }
   body { overscroll-behavior-y: none; }
+}
+
+/* Item pohon explorer yang baru muncul (mis. file dari Claude) masuk halus,
+   tanpa kedipan; item lama tidak dianimasikan ulang karena key stabil. */
+@keyframes tree-item-in {
+  from { opacity: 0; transform: translateY(-2px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.tree-item { animation: tree-item-in .22s ease both; }
+@media (prefers-reduced-motion: reduce) {
+  .tree-item { animation: none; }
 }

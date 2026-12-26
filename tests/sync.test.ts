@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Project } from '../src/lib/types';
 import {
   applyCloudFileEvent, applyCloudProjectEvent, cloudIdOf, diffProjects,
-  isUuid, mergeCloudProjects, mergeFiles, projectSignature,
+  isUuid, mergeCloudProjects, mergeFiles, projectSignature, studioDataSignature,
   type CloudFileRow, type CloudProjectRow,
 } from '../src/lib/sync';
 
@@ -143,5 +143,48 @@ describe('id mapping', () => {
     expect(cloudIdOf(localProject())).toBeNull();
     expect(cloudIdOf(localProject({ id: UUID }))).toBe(UUID);
     expect(cloudIdOf(localProject({ cloudId: UUID2 }))).toBe(UUID2);
+  });
+});
+
+describe('studioDataSignature (sync no-op tanpa kedipan)', () => {
+  const base = () => ({
+    projects: [localProject()],
+    tasks: [], checkpoints: [], activities: [], tokens: [], versions: [],
+  });
+
+  it('data sama dengan urutan berbeda menghasilkan signature sama', () => {
+    const a = base();
+    const b = base();
+    b.projects = [{
+      ...localProject(),
+      files: [
+        { id: 'f2', path: 'style.css', content: 'body{}', revision: 1, updatedAt: 2 },
+        ...localProject().files,
+      ],
+    }];
+    a.projects = [{
+      ...localProject(),
+      files: [
+        ...localProject().files,
+        { id: 'f2', path: 'style.css', content: 'body{}', revision: 1, updatedAt: 2 },
+      ],
+    }];
+    expect(studioDataSignature(a)).toBe(studioDataSignature(b));
+    expect(studioDataSignature(base())).toBe(studioDataSignature(base()));
+  });
+
+  it('isi file, task, atau token berubah menghasilkan signature berbeda', () => {
+    const before = studioDataSignature(base());
+    const edited = base();
+    edited.projects = [localProject({
+      files: [{ id: 'f1', path: 'index.html', content: '<h1>baru</h1>', revision: 2, updatedAt: 2 }],
+    })];
+    expect(studioDataSignature(edited)).not.toBe(before);
+    const withTask = base();
+    withTask.tasks = [{
+      id: 't1', projectId: 'local1', title: 'Task', instruction: '', status: 'running',
+      filesModified: [], completedSteps: [], pendingSteps: [], createdAt: 1, updatedAt: 1,
+    }] as never;
+    expect(studioDataSignature(withTask)).not.toBe(before);
   });
 });
