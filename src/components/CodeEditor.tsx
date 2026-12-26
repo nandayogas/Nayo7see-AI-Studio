@@ -94,6 +94,41 @@ export default function CodeEditor({ fileKey, path, content, revision, fontSize,
     const cursorSub = editor.onDidChangeCursorPosition((e) => {
       callbacksRef.current.onCursor(e.position.lineNumber, e.position.column);
     });
+    // Keyboard virtual HP: viewport visual menyusut. Tandai di <html> agar
+    // CSS menyusutkan kotak editor + status bar tetap di atas keyboard,
+    // lalu pastikan baris kursor terlihat. Tanpa lompatan layout lain.
+    const vv = window.visualViewport;
+    // Baseline tinggi tanpa keyboard; layout viewport ikut menyusut di
+    // sebagian browser (interactive-widget), jadi bandingkan ke baseline,
+    // bukan innerHeight saat ini. Rotasi (lebar berubah) mereset baseline.
+    let baseHeight = window.innerHeight;
+    let baseWidth = window.innerWidth;
+    const syncKeyboard = () => {
+      if (!vv) return;
+      if (Math.abs(window.innerWidth - baseWidth) > 40) {
+        baseWidth = window.innerWidth;
+        baseHeight = window.innerHeight;
+      }
+      baseHeight = Math.max(baseHeight, window.innerHeight);
+      const rootEl = document.documentElement;
+      rootEl.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+      const keyboardOpen = vv.height < baseHeight * 0.82;
+      rootEl.classList.toggle('keyboard-open', keyboardOpen);
+      if (keyboardOpen && editor.hasTextFocus()) {
+        const pos = editor.getPosition();
+        if (pos) editor.revealPositionInCenterIfOutsideViewport(pos);
+        hostRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    };
+    vv?.addEventListener('resize', syncKeyboard);
+    const focusSub = editor.onDidFocusEditorText(() => {
+      window.setTimeout(syncKeyboard, 320);
+    });
+    const blurSub = editor.onDidBlurEditorText(() => {
+      window.setTimeout(() => {
+        if (!editor.hasTextFocus()) document.documentElement.classList.remove('keyboard-open');
+      }, 120);
+    });
     callbacksRef.current.onReady({
       undo: () => { editor.focus(); editor.trigger('toolbar', 'undo', null); },
       redo: () => { editor.focus(); editor.trigger('toolbar', 'redo', null); },
@@ -102,8 +137,12 @@ export default function CodeEditor({ fileKey, path, content, revision, fontSize,
       copyAll: async () => { await navigator.clipboard.writeText(editor.getValue()); },
     });
     return () => {
+      vv?.removeEventListener('resize', syncKeyboard);
+      document.documentElement.classList.remove('keyboard-open');
       changeSub.dispose();
       cursorSub.dispose();
+      focusSub.dispose();
+      blurSub.dispose();
       editor.dispose();
       editorRef.current = null;
     };

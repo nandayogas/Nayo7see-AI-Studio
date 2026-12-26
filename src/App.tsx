@@ -17,7 +17,7 @@ import {
 } from './lib/store';
 import { buildPreview, previewSignature, shouldAutoRebuildPreview } from './lib/preview';
 import { diffLines, diffStats } from './lib/diff';
-import { downloadBlob, exportProjectZip, importProjectZip } from './lib/zip';
+import { downloadBlob, exportProjectZip, importProjectZip, slugifyProjectName } from './lib/zip';
 import { supabase, supabaseConfigured } from './lib/supabase';
 import { googleLoginErrorMessage, googleRedirectTo, oauthCallbackError } from './lib/auth';
 import {
@@ -98,6 +98,7 @@ export default function App() {
   const [activePath, setActivePath] = useState('index.html');
   const [buffers, setBuffers] = useState<Record<string, string>>({});
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
+  const [editorHeight, setEditorHeight] = useState(430);
   const [viewport, setViewport] = useState<'desktop' | 'tablet' | 'mobile'>(state.settings.defaultViewport);
   const [previewDoc, setPreviewDoc] = useState('');
   // Halaman preview hasil klik link antar-file di dalam iframe. Terikat
@@ -2064,7 +2065,7 @@ export default function App() {
                   update((s) => ({ ...s, projects: [copy, ...s.projects] }));
                 }}><Files size={16} /></button>
                 <button className="icon-btn" title="Export ZIP" onClick={async () => {
-                  downloadBlob(await exportProjectZip(p), `${p.name.replace(/\s+/g, '-')}.zip`);
+                  downloadBlob(await exportProjectZip(p), `${slugifyProjectName(p.name)}.zip`);
                   log('success', `Export ZIP: ${p.name}`);
                 }}><Download size={16} /></button>
                 <button className="icon-btn !text-err" title="Hapus (snapshot otomatis dulu)"
@@ -2225,15 +2226,18 @@ export default function App() {
           </div>
         )}
 
-        <div className="grid min-w-0 gap-5 xl:grid-cols-2">
-          {/* Editor Panel */}
-          <section className="glass min-w-0 overflow-hidden p-4">
-            <div className="mb-3 flex flex-wrap items-center gap-2">
-              <Code2 size={20} className="shrink-0 text-accent" />
-              <h3 className="font-extrabold">Editor Panel</h3>
-              {dirtyPaths.size > 0
-                ? <span className="chip bg-warn/20 text-[#9a6a14]"><span className="h-2 w-2 rounded-full bg-warn" /> Modified</span>
-                : <span className="chip bg-ok/15 text-ok"><span className="h-2 w-2 rounded-full bg-ok" /> Saved</span>}
+        <div className="workspace-split grid min-w-0 gap-5">
+          {/* Editor Panel — kotak sandbox glass ungu (sketsa Nayo7See) */}
+          <section className="sandbox-editor glass min-w-0 overflow-hidden p-4">
+            <div className="sandbox-editor-head mb-3 flex flex-wrap items-center gap-2">
+              <span className="sandbox-file-pill" title={activeFile.path}>
+                <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${dirtyPaths.has(activeFile.path) ? 'bg-warn' : 'bg-magenta'}`} />
+                <span className="truncate font-mono font-extrabold">{activeFile.path.split('/').pop()}</span>
+                {dirtyPaths.size > 0
+                  ? <span className="chip shrink-0 bg-warn/25 text-[#9a6a14]">Modified</span>
+                  : <span className="chip shrink-0 bg-ok/15 text-ok">Saved</span>}
+              </span>
+              <span className="sandbox-editor-title"><Code2 size={16} className="text-accent" /> Editor Panel</span>
               <div className="ml-auto flex gap-1.5">
                 <button className="icon-btn" title="Undo" onClick={() => editorActions.current?.undo()}><Undo2 size={16} /></button>
                 <button className="icon-btn" title="Redo" onClick={() => editorActions.current?.redo()}><Redo2 size={16} /></button>
@@ -2247,8 +2251,8 @@ export default function App() {
               </div>
             </div>
 
-            <div className="mb-3 flex flex-col gap-3 md:flex-row">
-              <aside className="w-full shrink-0 md:w-56 lg:w-60">
+            <div className="sandbox-editor-body mb-1 flex flex-col gap-3 md:flex-row">
+              <aside className="sandbox-explorer w-full shrink-0">
                 <div className="mb-2 flex items-center justify-between">
                   <span className="text-xs font-extrabold uppercase tracking-wide text-sub">Explorer</span>
                   <span className="flex items-center gap-1">
@@ -2302,8 +2306,8 @@ export default function App() {
                 )}
               </aside>
 
-              <div className="min-w-0 flex-1">
-                <div className="mb-2 flex items-center gap-1.5 overflow-x-auto pb-1">
+              <div className="sandbox-main min-w-0 flex-1">
+                <div className="sandbox-tabs mb-2 flex items-center gap-1.5 overflow-x-auto pb-1">
                   {openTabs.filter((p) => project.files.some((f) => f.path === p)).map((path) => (
                     <span key={path}
                       className={`chip shrink-0 cursor-pointer !py-1.5 ${path === activeFile.path ? 'bg-white shadow-soft' : 'bg-white/50'}`}
@@ -2319,7 +2323,7 @@ export default function App() {
                   ))}
                   <button className="icon-btn !h-7 !w-7 shrink-0" title="File baru" onClick={() => createFile()}><Plus size={14} /></button>
                 </div>
-                <div className="h-[430px] w-full overflow-hidden rounded-2xl border border-line/40 bg-editor">
+                <div className="sandbox-code w-full overflow-hidden rounded-2xl border border-line/40 bg-editor" style={{ height: editorHeight }}>
                   <CodeEditor
                     key={`${project.id}:${activeFile.path}`}
                     fileKey={`${project.id}:${activeFile.path}`}
@@ -2337,11 +2341,16 @@ export default function App() {
                     onReady={(actions) => { editorActions.current = actions; }}
                   />
                 </div>
-                <div className="mt-2 flex flex-wrap gap-x-4 text-xs text-sub">
+                <div className="sandbox-status mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-sub">
                   <span>{(buffers[activeFile.path] ?? activeFile.content).split('\n').length} lines</span>
                   <span>Ln {cursor.line}, Col {cursor.column}</span>
-                  <span>{languageOf(activeFile.path)}</span>
+                  <span className="uppercase">{languageOf(activeFile.path)}</span>
                   <span>revision {activeFile.revision}</span>
+                  {aiTyping && (
+                    <span className="chip bg-magenta/20 text-magenta" aria-live="polite">
+                      <span className="anim-status-dot h-2 w-2 rounded-full bg-ok" /> AI sedang menulis…
+                    </span>
+                  )}
                   <button className="ml-auto font-bold text-accent" onClick={() => {
                     downloadBlob(new Blob([buffers[activeFile.path] ?? activeFile.content], { type: 'text/plain' }),
                       activeFile.path.split('/').pop() ?? 'file.txt');
@@ -2351,8 +2360,24 @@ export default function App() {
             </div>
           </section>
 
+          <div className="sandbox-drag-handle" role="separator" aria-orientation="horizontal"
+            title="Geser untuk ubah tinggi editor"
+            onPointerDown={(e) => {
+              const startY = e.clientY; const startH = editorHeight;
+              const move = (ev: PointerEvent) =>
+                setEditorHeight(Math.min(720, Math.max(260, startH + ev.clientY - startY)));
+              const up = () => {
+                window.removeEventListener('pointermove', move);
+                window.removeEventListener('pointerup', up);
+              };
+              window.addEventListener('pointermove', move);
+              window.addEventListener('pointerup', up);
+            }}>
+            <span />
+          </div>
+
           {/* Live Preview Panel */}
-          <section className="glass min-w-0 overflow-hidden p-4">
+          <section className="sandbox-preview glass min-w-0 overflow-hidden p-4">
             <div className="mb-3 flex flex-wrap items-center gap-2">
               <Monitor size={20} className="text-accent" />
               <h3 className="font-extrabold">Live Preview</h3>
@@ -2397,7 +2422,7 @@ export default function App() {
               <span>Viewport: {viewport}</span>
               <button className="ml-auto font-bold text-accent" onClick={() => {
                 const build = buildPreview(effectiveFiles, { standalone: true });
-                if (build.ok) downloadBlob(new Blob([build.srcDoc], { type: 'text/html' }), 'standalone.html');
+                if (build.ok) downloadBlob(new Blob([build.srcDoc], { type: 'text/html' }), `${slugifyProjectName(project.name)}.html`);
                 else window.alert(build.error ?? 'Build gagal');
               }}>Export standalone HTML</button>
             </div>

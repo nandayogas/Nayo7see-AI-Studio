@@ -242,3 +242,83 @@ html.touch-desktop select.min-w-64 {
     transform: none;
   }
 }
+
+/* --- Kotak sandbox Editor Panel (sketsa Nayo7See) ---
+   Editor = kotak glass ungu berbingkai magenta: pill tab file + chip
+   Modified/Saved, aksi ikon, editor gelap, status bar + chip AI menulis.
+   Explorer ringkas di dalam kotak, tidak menimpa tab/editor. Live Preview
+   tampilannya tidak diubah, hanya lebar grid-nya menyesuaikan. */
+.sandbox-editor {
+  border-color: rgba(232, 121, 249, .55);
+  box-shadow: var(--shadow-glass), 0 0 0 1px rgba(192, 38, 211, .18), 0 14px 38px -18px rgba(233, 30, 156, .55);
+}
+:root[data-theme='light'] .sandbox-editor { border-color: rgba(192, 38, 211, .4); }
+.sandbox-file-pill {
+  display: inline-flex; align-items: center; gap: .5rem; min-width: 0;
+  max-width: 100%; padding: .45rem .8rem; border-radius: 14px;
+  background: var(--surface); border: 1px solid var(--panel-border);
+  font-size: 14px;
+}
+.sandbox-editor-title {
+  display: inline-flex; align-items: center; gap: .35rem;
+  font-weight: 800; font-size: 13px; color: rgb(var(--c-sub));
+}
+.sandbox-explorer { min-width: 0; }
+.sandbox-main { min-width: 0; }
+.sandbox-tabs { scrollbar-width: thin; }
+.sandbox-code { box-shadow: inset 0 0 0 1px rgba(124, 58, 237, .25); }
+.sandbox-drag-handle {
+  display: flex; justify-content: center; padding: 2px 0; margin: -8px 0;
+  cursor: ns-resize; touch-action: none;
+}
+.sandbox-drag-handle span {
+  width: 64px; height: 6px; border-radius: 999px;
+  background: linear-gradient(90deg, rgba(124, 58, 237, .7), rgba(233, 30, 156, .7));
+}
+/* Tablet/desktop bertumpuk: explorer tidak lagi 224-240px. */
+@media (min-width: 768px) {
+  .sandbox-explorer { width: 188px; }
+}
+/* Desktop lebar: editor lebih lebar dari preview, explorer ringkas. */
+@media (min-width: 1280px) {
+  .workspace-split { grid-template-columns: minmax(0, 1.22fr) minmax(0, .78fr); }
+  .sandbox-explorer { width: 196px; }
+  .sandbox-drag-handle { display: none; }
+}
+/* HP landscape: tertata luas berdampingan seperti awal, editor paling
+   lebar, explorer sangat ringkas, preview tetap panel yang sama. */
+@media (orientation: landscape) and (max-height: 560px) and (min-width: 640px) {
+  /* Preview lebar dominan seperti awal; kotak editor sandbox lebar
+     gepeng mendatar di sampingnya, bukan kolom sempit menjulang. */
+  .workspace-split {
+    grid-template-columns: minmax(0, .88fr) minmax(0, 1.12fr);
+    gap: 14px;
+    align-items: start;
+  }
+  .sandbox-editor, .sandbox-preview { padding: 12px; }
+  .sandbox-editor-title { display: none; }
+  .sandbox-editor-head .icon-btn, .sandbox-preview .icon-btn {
+    width: 32px; height: 32px; border-radius: 10px;
+  }
+  /* Explorer jadi strip mendatar di atas kode agar kode selebar kotak. */
+  .sandbox-editor .sandbox-editor-body { flex-direction: column; gap: 8px; }
+  .sandbox-editor .sandbox-explorer { width: 100%; }
+  .sandbox-editor .sandbox-explorer > :nth-child(n+3) { display: none; }
+  .sandbox-editor .sandbox-explorer > div:nth-child(2) { max-height: 58px; }
+  .sandbox-code { height: 248px !important; }
+  .sandbox-drag-handle { display: none; }
+}
+
+/* Keyboard virtual terbuka: editor menyusut mengikuti viewport visual
+   (--vvh dari visualViewport di CodeEditor), status bar menempel di
+   atas keyboard, halaman tidak melompat. */
+html.keyboard-open .sandbox-code {
+  height: min(430px, max(180px, calc(var(--vvh, 100dvh) - 215px))) !important;
+}
+html.keyboard-open .sandbox-status {
+  position: sticky; bottom: 8px; z-index: 5;
+  padding: 6px 10px; border-radius: 12px;
+  background: var(--panel-soft); border: 1px solid var(--panel-border);
+  backdrop-filter: blur(10px);
+}
+html.keyboard-open .sandbox-editor { scroll-margin-top: 76px; }

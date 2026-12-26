@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
 import { diffLines, diffStats } from '../src/lib/diff';
-import { exportProjectZip, importProjectZip, isSafeZipPath, isTextPath } from '../src/lib/zip';
+import { exportProjectZip, importProjectZip, isSafeZipPath, isTextPath, slugifyProjectName } from '../src/lib/zip';
 import { makeProject } from '../src/lib/store';
 
 describe('diffLines', () => {
@@ -49,5 +49,14 @@ describe('zip import/export', () => {
     const result = await importProjectZip(data);
     expect(result.files).toEqual([{ path: 'index.html', content: '<h1>hi</h1>' }]);
     expect(result.skipped.length).toBe(2);
+  });
+});
+
+describe('slugifyProjectName', () => {
+  it('makes tidy download names from project names', () => {
+    expect(slugifyProjectName('Kopian Landing Page!')).toBe('kopian-landing-page');
+    expect(slugifyProjectName('Portofolio Nayo7See AI Studio')).toBe('portofolio-nayo7see-ai-studio');
+    expect(slugifyProjectName('  Café & Resto  ')).toBe('cafe-resto');
+    expect(slugifyProjectName('!!!')).toBe('project');
   });
 });
