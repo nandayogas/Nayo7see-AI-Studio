@@ -1,0 +1,1514 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  LayoutDashboard, FolderGit2, Code2, Bot, PlugZap, History, BookmarkCheck, Settings as SettingsIcon,
+  Search, Bell, Menu, X, Plus, Play, Save, Undo2, Redo2, AlignLeft, Copy, Trash2, RefreshCw,
+  Maximize2, Monitor, Tablet, Smartphone, ChevronDown, FileCode2, FilePlus2, Download, Upload,
+  CheckCircle2, AlertTriangle, Info, XCircle, Crown, Sparkles, KeyRound, ShieldCheck, LogOut,
+  ArrowLeft, Pencil, Files, GitCompareArrows, RotateCcw, TerminalSquare, Activity, CircleDot,
+} from 'lucide-react';
+import CodeEditor, { type EditorActions } from './components/CodeEditor';
+import type {
+  ActivityEvent, Checkpoint, CodingTask, ConsoleEntry, Page, Project, StudioState, TaskStatus,
+} from './lib/types';
+import { languageOf, uid } from './lib/types';
+import {
+  generateToken, loadState, makeFile, makeProject, saveState, sha256Hex, storageUsageBytes,
+} from './lib/store';
+import { buildPreview } from './lib/preview';
+import { diffLines, diffStats } from './lib/diff';
+import { downloadBlob, exportProjectZip, importProjectZip } from './lib/zip';
+import { supabase, supabaseConfigured } from './lib/supabase';
+
+const NAV: { page: Page; label: string; icon: typeof LayoutDashboard }[] = [
+  { page: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { page: 'projects', label: 'My Projects', icon: FolderGit2 },
+  { page: 'workspace', label: 'Workspace', icon: Code2 },
+  { page: 'agent', label: 'AI Agent', icon: Bot },
+  { page: 'mcp', label: 'MCP Connections', icon: PlugZap },
+  { page: 'history', label: 'Task History', icon: History },
+  { page: 'checkpoints', label: 'Checkpoints', icon: BookmarkCheck },
+  { page: 'settings', label: 'Settings', icon: SettingsIcon },
+];
+
+const fmtTime = (ts: number) =>
+  new Date(ts).toLocaleString('id-ID', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+const fmtBytes = (n: number) =>
+  n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(2)} MB`;
+
+export default function App() {
+  const [state, setState] = useState<StudioState>(() => loadState());
+  const [page, setPage] = useState<Page>('workspace');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [consoleLogs, setConsoleLogs] = useState<ConsoleEntry[]>([
+    { id: uid(), level: 'info', message: 'Nayo7See AI Studio siap. Mode lokal aktif.', createdAt: Date.now() },
+  ]);
+  const [openTabs, setOpenTabs] = useState<string[]>(['index.html', 'style.css', 'script.js']);
+  const [activePath, setActivePath] = useState('index.html');
+  const [buffers, setBuffers] = useState<Record<string, string>>({});
+  const [cursor, setCursor] = useState({ line: 1, column: 1 });
+  const [viewport, setViewport] = useState<'desktop' | 'tablet' | 'mobile'>(state.settings.defaultViewport);
+  const [previewDoc, setPreviewDoc] = useState('');
+  const [previewStatus, setPreviewStatus] = useState<'idle' | 'running' | 'error'>('idle');
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [consoleFilter, setConsoleFilter] = useState<'all' | ConsoleEntry['level']>('all');
+  const [consoleOpen, setConsoleOpen] = useState(true);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [fileSearch, setFileSearch] = useState('');
+  const [projectQuery, setProjectQuery] = useState('');
+  const [projectSort, setProjectSort] = useState<'updated' | 'name' | 'created'>('updated');
+  const [online, setOnline] = useState(navigator.onLine);
+  const [bellOpen, setBellOpen] = useState(false);
+  const [diffTarget, setDiffTarget] = useState<{ path: string; before: string; after: string; label: string } | null>(null);
+  const [conflict, setConflict] = useState<{ path: string; content: string; revision: number } | null>(null);
+  const [authEmail, setAuthEmail] = useState<string | null>(null);
+  const [authGateDismissed, setAuthGateDismissed] = useState(false);
+  const [authForm, setAuthForm] = useState({ email: '', password: '' });
+  const [authMessage, setAuthMessage] = useState('');
+  const [newToken, setNewToken] = useState<string | null>(null);
+  const [taskForm, setTaskForm] = useState({ title: '', instruction: '' });
+  const [checkpointForm, setCheckpointForm] = useState({ title: '', pendingWork: '', resumeInstructions: '' });
+  const editorActions = useRef<EditorActions | null>(null);
+  const previewFrame = useRef<HTMLIFrameElement>(null);
+  const importInput = useRef<HTMLInputElement>(null);
+
+  const project = useMemo(
+    () => state.projects.find((p) => p.id === state.activeProjectId) ?? state.projects[0] ?? null,
+    [state.projects, state.activeProjectId],
+  );
+  const activeFile = project?.files.find((f) => f.path === activePath) ?? project?.files[0] ?? null;
+  const dirtyPaths = useMemo(() => {
+    if (!project) return new Set<string>();
+    return new Set(
+      Object.entries(buffers)
+        .filter(([path, content]) => project.files.find((f) => f.path === path)?.content !== content)
+        .map(([path]) => path),
+    );
+  }, [buffers, project]);
+
+  const log = useCallback((level: ConsoleEntry['level'], message: string) => {
+    setConsoleLogs((prev) => [...prev.slice(-299), { id: uid(), level, message, createdAt: Date.now() }]);
+  }, []);
+
+  const update = useCallback((fn: (draft: StudioState) => StudioState) => {
+    setState((prev) => {
+      const next = fn(prev);
+      saveState(next);
+      return next;
+    });
+  }, []);
+
+  const addActivity = useCallback((event: Omit<ActivityEvent, 'id' | 'createdAt'>) => {
+    update((s) => ({
+      ...s,
+      activities: [{ ...event, id: uid(), createdAt: Date.now() }, ...s.activities].slice(0, 300),
+    }));
+  }, [update]);
+
+  // ---- auth (only when Supabase env is configured) ----
+  useEffect(() => {
+    if (!supabase) return;
+    void supabase.auth.getSession().then(({ data }) => setAuthEmail(data.session?.user.email ?? null));
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      setAuthEmail(session?.user.email ?? null);
+    });
+    return () => sub.subscription.unsubscribe();
+  }, []);
+
+  // ---- realtime: MCP writes land here when Supabase is configured ----
+  useEffect(() => {
+    if (!supabase || !authEmail) return;
+    const channel = supabase
+      .channel('nayo7see-workspace')
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'workspace_events' }, (payload) => {
+        const row = payload.new as { event_type: string; payload: { title?: string; detail?: string } };
+        addActivity({
+          projectId: project?.id ?? null, kind: row.event_type,
+          title: row.payload?.title ?? row.event_type, detail: row.payload?.detail ?? '', status: 'ok',
+        });
+        log('info', `Realtime event: ${row.event_type}`);
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'project_files' }, (payload) => {
+        const row = payload.new as { path: string; content: string; revision: number };
+        if (!project) return;
+        const local = project.files.find((f) => f.path === row.path);
+        if (!local || local.content === row.content) return;
+        if (dirtyPaths.has(row.path)) {
+          setConflict({ path: row.path, content: row.content, revision: row.revision });
+          log('warn', `Konflik revisi pada ${row.path}: perubahan MCP masuk saat buffer lokal belum tersimpan.`);
+        } else {
+          update((s) => ({
+            ...s,
+            projects: s.projects.map((p) => p.id !== project.id ? p : {
+              ...p, updatedAt: Date.now(),
+              files: p.files.map((f) => f.path === row.path
+                ? { ...f, content: row.content, revision: row.revision, updatedAt: Date.now() } : f),
+            }),
+          }));
+          log('success', `${row.path} diperbarui dari MCP (revision ${row.revision}). Preview rebuild otomatis.`);
+        }
+      })
+      .subscribe();
+    const client = supabase;
+    return () => { void client.removeChannel(channel); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authEmail, project?.id]);
+
+  useEffect(() => {
+    const onOnline = () => setOnline(true);
+    const onOffline = () => setOnline(false);
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        saveAll();
+      }
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('keydown', onKey);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [buffers, project]);
+
+  // ---- preview runtime console capture ----
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      const data = e.data as { source?: string; level?: string; message?: string };
+      if (data?.source !== 'nayo7see-preview') return;
+      const level = (['info', 'warn', 'error'].includes(data.level ?? '') ? data.level : 'info') as ConsoleEntry['level'];
+      log(level, `[preview] ${data.message ?? ''}`);
+      if (level === 'error') setPreviewStatus('error');
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [log]);
+
+  const effectiveFiles = useMemo(() => {
+    if (!project) return [];
+    return project.files.map((f) => ({ ...f, content: buffers[f.path] ?? f.content }));
+  }, [project, buffers]);
+
+  const runPreview = useCallback(() => {
+    const build = buildPreview(effectiveFiles);
+    if (build.ok) {
+      setPreviewDoc(build.srcDoc);
+      setPreviewStatus('running');
+      setPreviewError(null);
+      log('build', `Preview build OK dari ${build.entry}.`);
+    } else {
+      // Keep last successful preview on screen.
+      setPreviewStatus('error');
+      setPreviewError(build.error);
+      log('error', `Preview build gagal: ${build.error} Preview terakhir yang berhasil tetap ditampilkan.`);
+    }
+  }, [effectiveFiles, log]);
+
+  useEffect(() => {
+    if (!state.settings.autoPreview) return;
+    const timer = setTimeout(runPreview, 600);
+    return () => clearTimeout(timer);
+  }, [effectiveFiles, state.settings.autoPreview, runPreview]);
+
+  // ---- autosave ----
+  useEffect(() => {
+    if (!state.settings.autosave || dirtyPaths.size === 0) return;
+    const timer = setTimeout(() => saveAll(), 1200);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [buffers, state.settings.autosave]);
+
+  function saveAll() {
+    if (!project || dirtyPaths.size === 0) return;
+    const savedPaths = [...dirtyPaths];
+    update((s) => {
+      const versions = [...s.versions];
+      const projects = s.projects.map((p) => {
+        if (p.id !== project.id) return p;
+        return {
+          ...p, updatedAt: Date.now(),
+          files: p.files.map((f) => {
+            if (!dirtyPaths.has(f.path)) return f;
+            const content = buffers[f.path];
+            versions.unshift({
+              id: uid(), projectId: p.id, path: f.path, content,
+              revision: f.revision + 1, source: 'local' as const, createdAt: Date.now(),
+            });
+            return { ...f, content, revision: f.revision + 1, updatedAt: Date.now() };
+          }),
+        };
+      });
+      return { ...s, projects, versions: versions.slice(0, 500) };
+    });
+    setBuffers((prev) => {
+      const next = { ...prev };
+      savedPaths.forEach((p) => delete next[p]);
+      return next;
+    });
+    log('success', `Tersimpan: ${savedPaths.join(', ')}`);
+    addActivity({
+      projectId: project.id, kind: 'file_modified',
+      title: `File disimpan: ${savedPaths.join(', ')}`, detail: 'Autosave/manual save lokal', status: 'ok',
+    });
+  }
+
+  function openProject(id: string) {
+    update((s) => ({
+      ...s, activeProjectId: id,
+      projects: s.projects.map((p) => (p.id === id ? { ...p, lastOpenedAt: Date.now() } : p)),
+    }));
+    const target = state.projects.find((p) => p.id === id);
+    if (target) {
+      const paths = target.files.map((f) => f.path);
+      setOpenTabs(paths.slice(0, 5));
+      setActivePath(paths.find((p) => p === 'index.html') ?? paths[0] ?? 'index.html');
+      setBuffers({});
+    }
+    setPage('workspace');
+  }
+
+  function createProject() {
+    const name = window.prompt('Nama project baru:', 'Project Baru');
+    if (!name?.trim()) return;
+    const created = makeProject(name.trim(), '');
+    update((s) => ({ ...s, projects: [created, ...s.projects], activeProjectId: created.id }));
+    setOpenTabs(['index.html', 'style.css', 'script.js']);
+    setActivePath('index.html');
+    setBuffers({});
+    addActivity({ projectId: created.id, kind: 'project_created', title: `Project dibuat: ${created.name}`, detail: '', status: 'ok' });
+    setPage('workspace');
+  }
+
+  async function handleImport(file: File) {
+    try {
+      const result = await importProjectZip(await file.arrayBuffer());
+      const created: Project = {
+        ...makeProject(file.name.replace(/\.zip$/i, ''), 'Diimpor dari ZIP', false),
+        files: result.files.map((f) => makeFile(f.path, f.content)),
+      };
+      update((s) => ({ ...s, projects: [created, ...s.projects], activeProjectId: created.id }));
+      setOpenTabs(created.files.slice(0, 5).map((f) => f.path));
+      setActivePath(created.files.find((f) => f.path === 'index.html')?.path ?? created.files[0].path);
+      setBuffers({});
+      log('success', `Import ZIP OK: ${result.files.length} file. Dilewati: ${result.skipped.length ? result.skipped.join('; ') : 'tidak ada'}.`);
+      addActivity({
+        projectId: created.id, kind: 'project_imported',
+        title: `Import ZIP: ${created.name}`, detail: `${result.files.length} file, ${result.skipped.length} dilewati`, status: 'ok',
+      });
+      setPage('workspace');
+    } catch (error) {
+      log('error', `Import gagal: ${error instanceof Error ? error.message : String(error)}`);
+      window.alert(`Import gagal: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  // ---- file operations ----
+  function openFile(path: string) {
+    setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
+    setActivePath(path);
+  }
+
+  function closeTab(path: string) {
+    setOpenTabs((prev) => {
+      const next = prev.filter((p) => p !== path);
+      if (activePath === path && next.length) setActivePath(next[next.length - 1]);
+      return next;
+    });
+  }
+
+  function createFile() {
+    if (!project) return;
+    const path = window.prompt('Path file baru (contoh: about.html, css/theme.css):');
+    if (!path?.trim()) return;
+    const clean = path.trim().replace(/^\//, '');
+    if (clean.split('/').some((p) => p === '..' || p === '')) {
+      window.alert('Path tidak valid.');
+      return;
+    }
+    if (project.files.some((f) => f.path === clean)) {
+      window.alert('File sudah ada.');
+      return;
+    }
+    update((s) => ({
+      ...s,
+      projects: s.projects.map((p) => p.id !== project.id ? p : {
+        ...p, updatedAt: Date.now(), files: [...p.files, makeFile(clean, '')],
+      }),
+    }));
+    openFile(clean);
+    addActivity({ projectId: project.id, kind: 'file_created', title: `File dibuat: ${clean}`, detail: '', status: 'ok' });
+  }
+
+  function deleteActiveFile() {
+    if (!project || !activeFile) return;
+    if (!window.confirm(`Hapus file ${activeFile.path}? Versi tersimpan tetap ada di history.`)) return;
+    const path = activeFile.path;
+    update((s) => ({
+      ...s,
+      projects: s.projects.map((p) => p.id !== project.id ? p : {
+        ...p, updatedAt: Date.now(), files: p.files.filter((f) => f.path !== path),
+      }),
+    }));
+    closeTab(path);
+    log('warn', `File dihapus: ${path}`);
+    addActivity({ projectId: project.id, kind: 'file_deleted', title: `File dihapus: ${path}`, detail: '', status: 'warn' });
+  }
+
+  function restoreVersion(path: string, content: string, revision: number) {
+    if (!project) return;
+    if (dirtyPaths.has(path)) {
+      setConflict({ path, content, revision });
+      return;
+    }
+    update((s) => ({
+      ...s,
+      versions: [{
+        id: uid(), projectId: project.id, path, content,
+        revision: (project.files.find((f) => f.path === path)?.revision ?? revision) + 1,
+        source: 'restore' as const, createdAt: Date.now(),
+      }, ...s.versions],
+      projects: s.projects.map((p) => p.id !== project.id ? p : {
+        ...p, updatedAt: Date.now(),
+        files: p.files.map((f) => f.path === path
+          ? { ...f, content, revision: f.revision + 1, updatedAt: Date.now() } : f),
+      }),
+    }));
+    setBuffers((prev) => { const next = { ...prev }; delete next[path]; return next; });
+    log('success', `${path} dipulihkan ke revision ${revision}.`);
+    addActivity({ projectId: project.id, kind: 'file_restored', title: `${path} dipulihkan ke rev ${revision}`, detail: '', status: 'ok' });
+  }
+
+  function acceptConflict() {
+    if (!conflict || !project) return;
+    const { path, content, revision } = conflict;
+    update((s) => ({
+      ...s,
+      projects: s.projects.map((p) => p.id !== project.id ? p : {
+        ...p, updatedAt: Date.now(),
+        files: p.files.map((f) => f.path === path
+          ? { ...f, content, revision: Math.max(f.revision + 1, revision), updatedAt: Date.now() } : f),
+      }),
+    }));
+    setBuffers((prev) => { const next = { ...prev }; delete next[path]; return next; });
+    setConflict(null);
+    log('success', `Konflik ${path}: versi masuk diterima.`);
+  }
+
+  // ---- tasks & checkpoints ----
+  function createTask() {
+    if (!project || !taskForm.title.trim()) return;
+    const task: CodingTask = {
+      id: uid(), projectId: project.id, title: taskForm.title.trim(),
+      instruction: taskForm.instruction.trim(), status: 'pending',
+      filesModified: [], completedSteps: [], pendingSteps: [],
+      createdAt: Date.now(), updatedAt: Date.now(),
+    };
+    update((s) => ({
+      ...s, tasks: [task, ...s.tasks],
+      projects: s.projects.map((p) => (p.id === project.id ? { ...p, currentTaskId: task.id } : p)),
+    }));
+    setTaskForm({ title: '', instruction: '' });
+    addActivity({ projectId: project.id, kind: 'task_created', title: `Task dibuat: ${task.title}`, detail: '', status: 'info' });
+  }
+
+  function setTaskStatus(task: CodingTask, status: TaskStatus) {
+    update((s) => ({
+      ...s,
+      tasks: s.tasks.map((t) => (t.id === task.id ? { ...t, status, updatedAt: Date.now() } : t)),
+    }));
+    addActivity({
+      projectId: task.projectId, kind: 'task_status',
+      title: `Task "${task.title}" → ${status}`, detail: '',
+      status: status === 'completed' ? 'ok' : status === 'failed' ? 'error' : 'info',
+    });
+    if (status === 'completed' && state.settings.notifications && 'Notification' in window
+      && Notification.permission === 'granted') {
+      new Notification('Nayo7See AI Studio', { body: `Task selesai: ${task.title}` });
+    }
+  }
+
+  function saveCheckpoint() {
+    if (!project || !checkpointForm.title.trim()) return;
+    const checkpoint: Checkpoint = {
+      id: uid(), projectId: project.id, taskId: project.currentTaskId,
+      title: checkpointForm.title.trim(),
+      instruction: state.tasks.find((t) => t.id === project.currentTaskId)?.instruction ?? '',
+      snapshot: project.files.map((f) => ({ path: f.path, content: buffers[f.path] ?? f.content, revision: f.revision })),
+      completedWork: state.tasks.find((t) => t.id === project.currentTaskId)?.completedSteps.join('\n') ?? '',
+      pendingWork: checkpointForm.pendingWork.trim(),
+      knownErrors: consoleLogs.filter((l) => l.level === 'error').slice(-3).map((l) => l.message).join('\n'),
+      resumeInstructions: checkpointForm.resumeInstructions.trim()
+        || 'Baca struktur project dan checkpoint terakhir lewat Nayo7See MCP, lalu lanjutkan tanpa menimpa perubahan lain.',
+      createdAt: Date.now(),
+    };
+    update((s) => ({
+      ...s, checkpoints: [checkpoint, ...s.checkpoints],
+      projects: s.projects.map((p) => (p.id === project.id ? { ...p, latestCheckpointId: checkpoint.id } : p)),
+    }));
+    setCheckpointForm({ title: '', pendingWork: '', resumeInstructions: '' });
+    log('success', `Checkpoint disimpan: ${checkpoint.title}`);
+    addActivity({ projectId: project.id, kind: 'checkpoint_saved', title: `Checkpoint: ${checkpoint.title}`, detail: '', status: 'ok' });
+  }
+
+  function restoreCheckpoint(checkpoint: Checkpoint) {
+    if (!window.confirm(`Pulihkan project ke checkpoint "${checkpoint.title}"? File saat ini diganti snapshot checkpoint.`)) return;
+    update((s) => ({
+      ...s,
+      projects: s.projects.map((p) => p.id !== checkpoint.projectId ? p : {
+        ...p, updatedAt: Date.now(),
+        files: checkpoint.snapshot.map((f) => ({
+          id: uid(), path: f.path, content: f.content, revision: f.revision + 1, updatedAt: Date.now(),
+        })),
+      }),
+    }));
+    setBuffers({});
+    setOpenTabs(checkpoint.snapshot.slice(0, 5).map((f) => f.path));
+    setActivePath(checkpoint.snapshot.find((f) => f.path === 'index.html')?.path ?? checkpoint.snapshot[0]?.path ?? 'index.html');
+    log('success', `Checkpoint dipulihkan: ${checkpoint.title}`);
+    setPage('workspace');
+  }
+
+  // ---- MCP token ----
+  async function createMcpToken() {
+    const token = generateToken();
+    const hash = await sha256Hex(token);
+    const record = {
+      id: uid(), label: 'Claude App', tokenHash: hash, prefix: token.slice(0, 12),
+      createdAt: Date.now(), expiresAt: Date.now() + 90 * 24 * 3600 * 1000,
+      revokedAt: null, lastUsedAt: null,
+    };
+    update((s) => ({ ...s, tokens: [record, ...s.tokens] }));
+    setNewToken(token);
+    if (supabase && authEmail) {
+      const { data: userData } = await supabase.auth.getUser();
+      if (userData.user) {
+        const { error } = await supabase.from('mcp_connections').insert({
+          owner_id: userData.user.id, label: record.label, token_hash: hash,
+          prefix: record.prefix, expires_at: new Date(record.expiresAt).toISOString(),
+        });
+        if (error) log('error', `Token gagal disimpan ke Supabase: ${error.message}`);
+        else log('success', 'Hash token MCP tersimpan di Supabase (mcp_connections).');
+      }
+    } else {
+      log('warn', 'Token dibuat lokal. Agar MCP server mengenalnya, login Supabase dulu lalu buat token lagi, atau insert hash-nya manual (lihat docs/CLAUDE-MCP.md).');
+    }
+  }
+
+  async function revokeToken(id: string) {
+    const record = state.tokens.find((t) => t.id === id);
+    update((s) => ({
+      ...s,
+      tokens: s.tokens.map((t) => (t.id === id ? { ...t, revokedAt: Date.now() } : t)),
+    }));
+    if (supabase && authEmail && record) {
+      await supabase.from('mcp_connections')
+        .update({ revoked_at: new Date().toISOString() }).eq('token_hash', record.tokenHash);
+    }
+    log('warn', 'Token MCP dicabut.');
+  }
+
+  // ---- auth actions ----
+  async function authAction(mode: 'in' | 'up' | 'reset') {
+    if (!supabase) return;
+    setAuthMessage('');
+    try {
+      if (mode === 'in') {
+        const { error } = await supabase.auth.signInWithPassword(authForm);
+        if (error) throw error;
+        setAuthMessage('Login berhasil.');
+      } else if (mode === 'up') {
+        const { error } = await supabase.auth.signUp(authForm);
+        if (error) throw error;
+        setAuthMessage('Akun dibuat. Cek email untuk konfirmasi bila diaktifkan di Supabase.');
+      } else {
+        const { error } = await supabase.auth.resetPasswordForEmail(authForm.email);
+        if (error) throw error;
+        setAuthMessage('Email reset password dikirim.');
+      }
+    } catch (error) {
+      setAuthMessage(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  const stats = useMemo(() => ({
+    projects: state.projects.length,
+    files: state.projects.reduce((n, p) => n + p.files.length, 0),
+    activeTasks: state.tasks.filter((t) => ['pending', 'running', 'waiting', 'paused'].includes(t.status)).length,
+    doneTasks: state.tasks.filter((t) => t.status === 'completed').length,
+    checkpoints: state.checkpoints.length,
+    storage: storageUsageBytes(state),
+  }), [state]);
+
+  const searchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    const results: { label: string; action: () => void }[] = [];
+    state.projects.forEach((p) => {
+      if (p.name.toLowerCase().includes(q)) {
+        results.push({ label: `Project: ${p.name}`, action: () => openProject(p.id) });
+      }
+      p.files.forEach((f) => {
+        if (f.path.toLowerCase().includes(q)) {
+          results.push({
+            label: `File: ${f.path} (${p.name})`,
+            action: () => { openProject(p.id); setTimeout(() => openFile(f.path), 0); },
+          });
+        }
+      });
+    });
+    NAV.forEach((n) => {
+      if (n.label.toLowerCase().includes(q)) {
+        results.push({ label: `Halaman: ${n.label}`, action: () => setPage(n.page) });
+      }
+    });
+    return results.slice(0, 12);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchQuery, state.projects]);
+
+  const fileSearchHits = useMemo(() => {
+    if (!project || fileSearch.trim().length < 2) return [];
+    const q = fileSearch.toLowerCase();
+    const hits: { path: string; line: number; text: string }[] = [];
+    project.files.forEach((f) => {
+      (buffers[f.path] ?? f.content).split('\n').forEach((line, i) => {
+        if (line.toLowerCase().includes(q) && hits.length < 40) {
+          hits.push({ path: f.path, line: i + 1, text: line.trim().slice(0, 120) });
+        }
+      });
+    });
+    return hits;
+  }, [project, fileSearch, buffers]);
+
+  const mcpEndpoint = `${window.location.origin}/api/mcp`;
+  const claudeConnected = Boolean(supabaseConfigured && authEmail);
+  const sortedProjects = [...state.projects]
+    .filter((p) => p.name.toLowerCase().includes(projectQuery.toLowerCase()))
+    .sort((a, b) => projectSort === 'name'
+      ? a.name.localeCompare(b.name)
+      : projectSort === 'created' ? b.createdAt - a.createdAt : b.updatedAt - a.updatedAt);
+
+  function activityIcon(status: ActivityEvent['status']) {
+    if (status === 'ok') return <CheckCircle2 size={18} className="text-ok" />;
+    if (status === 'error') return <XCircle size={18} className="text-err" />;
+    if (status === 'warn') return <AlertTriangle size={18} className="text-warn" />;
+    return <Info size={18} className="text-accent" />;
+  }
+
+  function renderDashboard() {
+    const recentFiles = state.projects
+      .flatMap((p) => p.files.map((f) => ({ project: p, file: f })))
+      .sort((a, b) => b.file.updatedAt - a.file.updatedAt).slice(0, 6);
+    return (
+      <div className="space-y-5">
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          {[
+            ['Total Project', stats.projects], ['Total File', stats.files],
+            ['Task Aktif', stats.activeTasks], ['Task Selesai', stats.doneTasks],
+            ['Checkpoint', stats.checkpoints], ['Storage Lokal', fmtBytes(stats.storage)],
+            ['Claude Connector', claudeConnected ? 'Terhubung' : 'Belum'],
+            ['Supabase', supabaseConfigured ? (authEmail ? 'Login' : 'Terkonfigurasi') : 'Mode Lokal'],
+          ].map(([label, value]) => (
+            <div key={String(label)} className="glass p-5">
+              <p className="text-xs font-bold uppercase tracking-wide text-sub">{label}</p>
+              <p className="mt-1 text-2xl font-extrabold">{value}</p>
+            </div>
+          ))}
+        </div>
+        <div className="grid gap-5 lg:grid-cols-2">
+          <section className="glass p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="font-extrabold">Project Terakhir</h3>
+              <button className="btn-primary !px-3 !py-2 text-sm" onClick={createProject}><Plus size={16} /> Project</button>
+            </div>
+            {state.projects.length === 0 && <p className="text-sub">Belum ada project. Buat project pertama untuk mulai.</p>}
+            {[...state.projects].sort((a, b) => b.lastOpenedAt - a.lastOpenedAt).slice(0, 5).map((p) => (
+              <button key={p.id} onClick={() => openProject(p.id)}
+                className="glass-soft mb-2 flex w-full items-center justify-between p-3 text-left hover:bg-white/80">
+                <span><b>{p.name}</b><br /><span className="text-xs text-sub">{p.files.length} file · dibuka {fmtTime(p.lastOpenedAt)}</span></span>
+                <Play size={16} className="text-accent" />
+              </button>
+            ))}
+          </section>
+          <section className="glass p-5">
+            <h3 className="mb-3 font-extrabold">File Terakhir Diubah</h3>
+            {recentFiles.map(({ project: p, file }) => (
+              <button key={p.id + file.path} onClick={() => { openProject(p.id); setTimeout(() => openFile(file.path), 0); }}
+                className="mb-2 flex w-full items-center gap-2 rounded-xl bg-white/60 p-3 text-left text-sm hover:bg-white">
+                <FileCode2 size={16} className="text-accent" />
+                <span className="font-mono">{file.path}</span>
+                <span className="ml-auto text-xs text-sub">{p.name} · rev {file.revision} · {fmtTime(file.updatedAt)}</span>
+              </button>
+            ))}
+          </section>
+        </div>
+        <section className="glass p-5">
+          <h3 className="mb-3 font-extrabold">Aktivitas Terakhir</h3>
+          {state.activities.length === 0 && <p className="text-sub">Belum ada aktivitas nyata yang tercatat.</p>}
+          {state.activities.slice(0, 8).map((a) => (
+            <div key={a.id} className="flex items-start gap-3 border-b border-line/40 py-2 last:border-0">
+              {activityIcon(a.status)}
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-bold">{a.title}</p>
+                {a.detail && <p className="truncate text-xs text-sub">{a.detail}</p>}
+              </div>
+              <span className="text-xs text-sub">{fmtTime(a.createdAt)}</span>
+            </div>
+          ))}
+        </section>
+      </div>
+    );
+  }
+
+  function renderProjects() {
+    return (
+      <div className="glass p-5">
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <h3 className="text-lg font-extrabold">My Projects</h3>
+          <div className="relative ml-auto w-full sm:w-64">
+            <Search size={16} className="absolute left-3 top-3 text-sub" />
+            <input className="input !pl-9" placeholder="Cari project…" value={projectQuery}
+              onChange={(e) => setProjectQuery(e.target.value)} />
+          </div>
+          <select className="input !w-auto" value={projectSort}
+            onChange={(e) => setProjectSort(e.target.value as typeof projectSort)}>
+            <option value="updated">Terbaru diubah</option>
+            <option value="created">Terbaru dibuat</option>
+            <option value="name">Nama A–Z</option>
+          </select>
+          <button className="btn-ghost" onClick={() => importInput.current?.click()}><Upload size={16} /> Import ZIP</button>
+          <button className="btn-primary" onClick={createProject}><Plus size={16} /> Project Baru</button>
+        </div>
+        {sortedProjects.length === 0 && <p className="py-10 text-center text-sub">Tidak ada project yang cocok.</p>}
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {sortedProjects.map((p) => (
+            <article key={p.id} className="glass-soft p-4">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h4 className="font-extrabold">{p.name}</h4>
+                  <p className="text-xs text-sub">{p.description || 'Tanpa deskripsi'}</p>
+                </div>
+                {p.id === project?.id && <span className="chip bg-ok/15 text-ok">Aktif</span>}
+              </div>
+              <p className="mt-3 text-xs text-sub">
+                {p.files.length} file · dibuat {fmtTime(p.createdAt)} · diubah {fmtTime(p.updatedAt)}
+              </p>
+              <div className="mt-4 flex flex-wrap gap-2">
+                <button className="btn-primary !px-3 !py-2 text-sm" onClick={() => openProject(p.id)}>Buka</button>
+                <button className="icon-btn" title="Rename" onClick={() => {
+                  const name = window.prompt('Nama baru:', p.name);
+                  if (name?.trim()) update((s) => ({
+                    ...s, projects: s.projects.map((x) => (x.id === p.id ? { ...x, name: name.trim(), updatedAt: Date.now() } : x)),
+                  }));
+                }}><Pencil size={16} /></button>
+                <button className="icon-btn" title="Duplikat" onClick={() => {
+                  const copy: Project = {
+                    ...p, id: uid(), name: `${p.name} (copy)`, createdAt: Date.now(), updatedAt: Date.now(),
+                    files: p.files.map((f) => ({ ...f, id: uid() })),
+                  };
+                  update((s) => ({ ...s, projects: [copy, ...s.projects] }));
+                }}><Files size={16} /></button>
+                <button className="icon-btn" title="Export ZIP" onClick={async () => {
+                  downloadBlob(await exportProjectZip(p), `${p.name.replace(/\s+/g, '-')}.zip`);
+                  log('success', `Export ZIP: ${p.name}`);
+                }}><Download size={16} /></button>
+                <button className="icon-btn !text-err" title="Hapus" onClick={() => {
+                  if (!window.confirm(`Hapus project "${p.name}" beserta file, task, dan checkpoint-nya?`)) return;
+                  update((s) => ({
+                    ...s,
+                    projects: s.projects.filter((x) => x.id !== p.id),
+                    tasks: s.tasks.filter((t) => t.projectId !== p.id),
+                    checkpoints: s.checkpoints.filter((c) => c.projectId !== p.id),
+                    versions: s.versions.filter((v) => v.projectId !== p.id),
+                    activeProjectId: s.activeProjectId === p.id ? null : s.activeProjectId,
+                  }));
+                }}><Trash2 size={16} /></button>
+              </div>
+            </article>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  function renderWorkspace() {
+    if (!project || !activeFile) {
+      return (
+        <div className="glass p-10 text-center">
+          <p className="mb-4 font-bold">Belum ada project aktif.</p>
+          <button className="btn-primary" onClick={createProject}><Plus size={16} /> Buat Project</button>
+        </div>
+      );
+    }
+    const versions = state.versions.filter((v) => v.projectId === project.id && v.path === activeFile.path);
+    const viewportWidth = viewport === 'mobile' ? 390 : viewport === 'tablet' ? 768 : undefined;
+    return (
+      <div className="space-y-5">
+        <div className="glass flex flex-wrap items-center gap-3 p-4">
+          <button className="icon-btn" title="Kembali ke project" onClick={() => setPage('projects')}><ArrowLeft size={18} /></button>
+          <div className="min-w-0">
+            <h2 className="truncate text-lg font-extrabold">{project.name}</h2>
+            <p className="truncate text-xs text-sub">{project.description || 'Website modern dengan Nayo7See'}</p>
+          </div>
+          <div className="ml-auto flex flex-wrap gap-2">
+            <label className="chip cursor-pointer bg-white/70 text-ink">
+              <input type="checkbox" checked={state.settings.autoPreview}
+                onChange={(e) => update((s) => ({ ...s, settings: { ...s.settings, autoPreview: e.target.checked } }))} />
+              Auto Preview
+            </label>
+            <button className="btn-ghost" onClick={saveAll} disabled={dirtyPaths.size === 0}>
+              <Save size={16} /> Save All{dirtyPaths.size ? ` (${dirtyPaths.size})` : ''}
+            </button>
+            <button className="btn-primary" onClick={runPreview}><Play size={16} /> Run Preview</button>
+          </div>
+        </div>
+
+        {conflict && (
+          <div className="flex flex-wrap items-center gap-3 rounded-3xl border border-warn bg-warn/15 p-4">
+            <AlertTriangle className="text-warn" />
+            <p className="flex-1 text-sm font-bold">
+              Konflik pada {conflict.path}: versi baru (rev {conflict.revision}) masuk saat perubahan lokal belum tersimpan.
+              Versi lokal tidak ditimpa otomatis.
+            </p>
+            <button className="btn-ghost" onClick={() => setDiffTarget({
+              path: conflict.path, before: buffers[conflict.path] ?? '', after: conflict.content, label: 'Lokal vs versi masuk',
+            })}><GitCompareArrows size={16} /> Lihat Diff</button>
+            <button className="btn-ghost" onClick={() => setConflict(null)}>Pertahankan Lokal</button>
+            <button className="btn-primary" onClick={acceptConflict}>Terima Versi Masuk</button>
+          </div>
+        )}
+
+        <div className="grid gap-5 xl:grid-cols-2">
+          {/* Editor Panel */}
+          <section className="glass overflow-hidden p-4">
+            <div className="mb-3 flex items-center gap-2">
+              <Code2 size={20} className="text-accent" />
+              <h3 className="font-extrabold">Editor Panel</h3>
+              {dirtyPaths.size > 0
+                ? <span className="chip bg-warn/20 text-[#9a6a14]"><span className="h-2 w-2 rounded-full bg-warn" /> Modified</span>
+                : <span className="chip bg-ok/15 text-ok"><span className="h-2 w-2 rounded-full bg-ok" /> Saved</span>}
+              <div className="ml-auto flex gap-1.5">
+                <button className="icon-btn" title="Undo" onClick={() => editorActions.current?.undo()}><Undo2 size={16} /></button>
+                <button className="icon-btn" title="Redo" onClick={() => editorActions.current?.redo()}><Redo2 size={16} /></button>
+                <button className="icon-btn" title="Find & Replace" onClick={() => editorActions.current?.findReplace()}><Search size={16} /></button>
+                <button className="icon-btn" title="Format" onClick={() => editorActions.current?.format()}><AlignLeft size={16} /></button>
+                <button className="icon-btn" title="Copy isi file" onClick={async () => {
+                  await editorActions.current?.copyAll();
+                  log('info', `${activeFile.path} disalin ke clipboard.`);
+                }}><Copy size={16} /></button>
+                <button className="icon-btn !text-err" title="Hapus file" onClick={deleteActiveFile}><Trash2 size={16} /></button>
+              </div>
+            </div>
+
+            <div className="mb-3 flex gap-3">
+              <aside className="hidden w-44 shrink-0 md:block">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-xs font-extrabold uppercase tracking-wide text-sub">Explorer</span>
+                  <button className="icon-btn !h-7 !w-7" title="File baru" onClick={createFile}><FilePlus2 size={14} /></button>
+                </div>
+                <div className="scroll-thin max-h-72 space-y-1 overflow-auto pr-1">
+                  {project.files.map((f) => (
+                    <button key={f.id} onClick={() => openFile(f.path)}
+                      className={`flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left font-mono text-xs ${
+                        f.path === activeFile.path ? 'bg-peach font-bold' : 'hover:bg-white/70'}`}>
+                      <FileCode2 size={13} className="shrink-0 text-accent" />
+                      <span className="truncate">{f.path}</span>
+                      {dirtyPaths.has(f.path) && <span className="ml-auto h-2 w-2 shrink-0 rounded-full bg-warn" />}
+                    </button>
+                  ))}
+                </div>
+                <input className="input mt-3 !py-2 text-xs" placeholder="Search in files…"
+                  value={fileSearch} onChange={(e) => setFileSearch(e.target.value)} />
+                <div className="scroll-thin mt-2 max-h-40 space-y-1 overflow-auto">
+                  {fileSearchHits.map((hit, i) => (
+                    <button key={i} onClick={() => openFile(hit.path)}
+                      className="w-full rounded-lg bg-white/60 p-2 text-left text-[11px] hover:bg-white">
+                      <b className="font-mono">{hit.path}:{hit.line}</b>
+                      <span className="block truncate text-sub">{hit.text}</span>
+                    </button>
+                  ))}
+                </div>
+                {versions.length > 0 && (
+                  <div className="mt-3">
+                    <p className="mb-1 text-xs font-extrabold uppercase tracking-wide text-sub">History {activeFile.path}</p>
+                    {versions.slice(0, 6).map((v) => (
+                      <div key={v.id} className="mb-1 flex items-center gap-1 rounded-lg bg-white/60 p-1.5 text-[11px]">
+                        <span className="font-mono">rev {v.revision}</span>
+                        <span className="text-sub">{v.source}</span>
+                        <button className="ml-auto font-bold text-accent" title="Diff vs sekarang"
+                          onClick={() => setDiffTarget({
+                            path: v.path, before: v.content,
+                            after: buffers[v.path] ?? activeFile.content, label: `rev ${v.revision} vs sekarang`,
+                          })}>Diff</button>
+                        <button className="font-bold text-accent" title="Restore"
+                          onClick={() => restoreVersion(v.path, v.content, v.revision)}>
+                          <RotateCcw size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </aside>
+
+              <div className="min-w-0 flex-1">
+                <div className="mb-2 flex items-center gap-1.5 overflow-x-auto pb-1">
+                  {openTabs.filter((p) => project.files.some((f) => f.path === p)).map((path) => (
+                    <span key={path}
+                      className={`chip shrink-0 cursor-pointer !py-1.5 ${path === activeFile.path ? 'bg-white shadow-soft' : 'bg-white/50'}`}
+                      onClick={() => setActivePath(path)}>
+                      <span className={`rounded px-1 font-mono text-[10px] text-white ${
+                        path.endsWith('.html') ? 'bg-[#E96228]' : path.endsWith('.css') ? 'bg-[#2B7CD3]' : 'bg-[#D8B400]'}`}>
+                        {path.split('.').pop()?.toUpperCase()}
+                      </span>
+                      {path.split('/').pop()}
+                      {dirtyPaths.has(path) && <span className="h-2 w-2 rounded-full bg-warn" />}
+                      <X size={12} onClick={(e) => { e.stopPropagation(); closeTab(path); }} />
+                    </span>
+                  ))}
+                  <button className="icon-btn !h-7 !w-7 shrink-0" title="File baru" onClick={createFile}><Plus size={14} /></button>
+                </div>
+                <div className="h-[430px] overflow-hidden rounded-3xl bg-editor shadow-inner">
+                  <CodeEditor
+                    key={`${project.id}:${activeFile.path}`}
+                    fileKey={`${project.id}:${activeFile.path}`}
+                    path={activeFile.path}
+                    content={activeFile.content}
+                    revision={activeFile.revision}
+                    fontSize={state.settings.editorFontSize}
+                    onChange={(content) => setBuffers((prev) => ({ ...prev, [activeFile.path]: content }))}
+                    onCursor={(line, column) => setCursor({ line, column })}
+                    onReady={(actions) => { editorActions.current = actions; }}
+                  />
+                </div>
+                <div className="mt-2 flex flex-wrap gap-x-4 text-xs text-sub">
+                  <span>{(buffers[activeFile.path] ?? activeFile.content).split('\n').length} lines</span>
+                  <span>Ln {cursor.line}, Col {cursor.column}</span>
+                  <span>{languageOf(activeFile.path)}</span>
+                  <span>revision {activeFile.revision}</span>
+                  <button className="ml-auto font-bold text-accent" onClick={() => {
+                    downloadBlob(new Blob([buffers[activeFile.path] ?? activeFile.content], { type: 'text/plain' }),
+                      activeFile.path.split('/').pop() ?? 'file.txt');
+                  }}>Download file</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Live Preview Panel */}
+          <section className="glass overflow-hidden p-4">
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <Monitor size={20} className="text-accent" />
+              <h3 className="font-extrabold">Live Preview</h3>
+              <span className={`chip ${previewStatus === 'running' ? 'bg-ok/15 text-ok' : previewStatus === 'error' ? 'bg-err/15 text-err' : 'bg-white/70 text-sub'}`}>
+                <span className={`h-2 w-2 rounded-full ${previewStatus === 'running' ? 'bg-ok' : previewStatus === 'error' ? 'bg-err' : 'bg-sub'}`} />
+                {previewStatus === 'running' ? 'Browser Sandbox' : previewStatus === 'error' ? 'Build Error' : 'Idle'}
+              </span>
+              <div className="ml-auto flex gap-1.5">
+                <button className="icon-btn" title="Refresh preview" onClick={runPreview}><RefreshCw size={16} /></button>
+                {([['desktop', Monitor], ['tablet', Tablet], ['mobile', Smartphone]] as const).map(([v, Icon]) => (
+                  <button key={v} title={`Viewport ${v}`} onClick={() => setViewport(v)}
+                    className={`icon-btn ${viewport === v ? '!bg-peach !text-ink' : ''}`}><Icon size={16} /></button>
+                ))}
+                <button className="icon-btn" title="Fullscreen" onClick={() => {
+                  void previewFrame.current?.requestFullscreen?.();
+                }}><Maximize2 size={16} /></button>
+              </div>
+            </div>
+            {previewError && (
+              <p className="mb-2 rounded-2xl bg-err/10 p-3 text-sm font-bold text-err">{previewError}</p>
+            )}
+            <div className="flex h-[478px] justify-center overflow-hidden rounded-3xl bg-runtime">
+              {previewDoc ? (
+                <iframe
+                  ref={previewFrame}
+                  title="Live Preview Sandbox"
+                  sandbox="allow-scripts allow-modals allow-forms"
+                  srcDoc={previewDoc}
+                  className="h-full bg-white transition-all"
+                  style={{ width: viewportWidth ?? '100%', maxWidth: '100%' }}
+                />
+              ) : (
+                <div className="flex items-center justify-center p-8 text-center text-sm text-white/70">
+                  Preview belum berjalan. Klik Run Preview atau aktifkan Auto Preview.
+                </div>
+              )}
+            </div>
+            <div className="mt-2 flex flex-wrap gap-x-4 text-xs text-sub">
+              <span>Sandbox iframe terisolasi (allow-scripts)</span>
+              <span>Viewport: {viewport}</span>
+              <button className="ml-auto font-bold text-accent" onClick={() => {
+                const build = buildPreview(effectiveFiles);
+                if (build.ok) downloadBlob(new Blob([build.srcDoc], { type: 'text/html' }), 'standalone.html');
+                else window.alert(build.error ?? 'Build gagal');
+              }}>Export standalone HTML</button>
+            </div>
+          </section>
+        </div>
+
+        <div className="grid gap-5 xl:grid-cols-2">
+          {/* Console */}
+          <section className="glass overflow-hidden p-4">
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <TerminalSquare size={20} className="text-accent" />
+              <h3 className="font-extrabold">Console</h3>
+              <span className="chip bg-magenta/15 text-magenta">{consoleLogs.length}</span>
+              <select className="input ml-auto !w-auto !py-1.5 text-xs" value={consoleFilter}
+                onChange={(e) => setConsoleFilter(e.target.value as typeof consoleFilter)}>
+                <option value="all">Semua level</option>
+                <option value="info">Info</option>
+                <option value="warn">Warning</option>
+                <option value="error">Error</option>
+                <option value="success">Success</option>
+                <option value="build">Build</option>
+              </select>
+              <button className="btn-ghost !px-3 !py-1.5 text-xs" onClick={() => setConsoleLogs([])}>Clear</button>
+              <button className="icon-btn" title={consoleOpen ? 'Collapse' : 'Expand'}
+                onClick={() => setConsoleOpen((v) => !v)}>
+                <ChevronDown size={16} className={consoleOpen ? 'rotate-180 transition' : 'transition'} />
+              </button>
+            </div>
+            {consoleOpen && (
+              <div className="scroll-thin h-44 overflow-auto rounded-3xl bg-runtime p-4 font-mono text-xs leading-6 text-white/85">
+                {consoleLogs.filter((l) => consoleFilter === 'all' || l.level === consoleFilter).length === 0
+                  && <p className="text-white/50">Console kosong untuk filter ini.</p>}
+                {consoleLogs.filter((l) => consoleFilter === 'all' || l.level === consoleFilter).map((entry) => (
+                  <p key={entry.id}>
+                    <span className={
+                      entry.level === 'error' ? 'text-err' : entry.level === 'warn' ? 'text-warn'
+                        : entry.level === 'success' ? 'text-ok' : entry.level === 'build' ? 'text-[#7DD3FC]' : 'text-white/60'
+                    }>
+                      ● [{entry.level.toUpperCase()}]
+                    </span>{' '}
+                    <span className="text-white/40">{new Date(entry.createdAt).toLocaleTimeString('id-ID')}</span>{' '}
+                    {entry.message}
+                  </p>
+                ))}
+                <p className="text-white/40">&gt;_ Ready for next command…</p>
+              </div>
+            )}
+          </section>
+
+          {/* AI Activity */}
+          <section className="glass p-4">
+            <div className="mb-3 flex items-center gap-2">
+              <Sparkles size={20} className="text-magenta" />
+              <h3 className="font-extrabold">AI Activity</h3>
+              <button className="ml-auto text-sm font-bold text-accent" onClick={() => setPage('history')}>
+                View All →
+              </button>
+            </div>
+            <div className="scroll-thin max-h-56 space-y-1 overflow-auto pr-1">
+              {state.activities.filter((a) => !a.projectId || a.projectId === project.id).length === 0
+                && <p className="text-sm text-sub">Belum ada aktivitas. Event MCP dan aksi lokal nyata akan muncul di sini.</p>}
+              {state.activities.filter((a) => !a.projectId || a.projectId === project.id).slice(0, 12).map((a) => (
+                <div key={a.id} className="flex items-start gap-3 rounded-2xl bg-white/55 p-3">
+                  {activityIcon(a.status)}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-bold">{a.title}</p>
+                    {a.detail && <p className="truncate text-xs text-sub">{a.detail}</p>}
+                  </div>
+                  <span className="text-xs text-sub">
+                    {new Date(a.createdAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      </div>
+    );
+  }
+
+  function renderAgent() {
+    const template = 'Read the current project structure and latest saved task checkpoint through Nayo7See MCP. '
+      + 'Review completed work and pending steps. Continue from the latest checkpoint without overwriting unrelated changes.';
+    return (
+      <div className="space-y-5">
+        <section className="glass p-5">
+          <h3 className="mb-1 flex items-center gap-2 text-lg font-extrabold"><Bot className="text-magenta" /> AI Agent</h3>
+          <p className="mb-4 text-sm text-sub">
+            Halaman ini memantau task coding Claude App lewat MCP — bukan AI palsu di dalam website.
+            Status koneksi: <b>{claudeConnected ? 'Supabase login, siap menerima event MCP' : 'belum terhubung (mode lokal)'}</b>.
+          </p>
+          <div className="glass-soft p-4">
+            <p className="mb-2 text-xs font-extrabold uppercase tracking-wide text-sub">Template instruksi untuk Claude App</p>
+            <p className="font-mono text-sm">{template}</p>
+            <button className="btn-ghost mt-3" onClick={async () => {
+              await navigator.clipboard.writeText(template);
+              log('info', 'Template instruksi Claude disalin.');
+            }}><Copy size={16} /> Salin Template</button>
+          </div>
+        </section>
+        <section className="glass p-5">
+          <h3 className="mb-3 font-extrabold">Task Baru{project ? ` — ${project.name}` : ''}</h3>
+          <div className="grid gap-3 md:grid-cols-[1fr_2fr_auto]">
+            <input className="input" placeholder="Judul task" value={taskForm.title}
+              onChange={(e) => setTaskForm({ ...taskForm, title: e.target.value })} />
+            <input className="input" placeholder="Instruksi untuk Claude" value={taskForm.instruction}
+              onChange={(e) => setTaskForm({ ...taskForm, instruction: e.target.value })} />
+            <button className="btn-primary" onClick={createTask} disabled={!project}><Plus size={16} /> Buat Task</button>
+          </div>
+        </section>
+        <section className="glass p-5">
+          <h3 className="mb-3 font-extrabold">Task Terakhir</h3>
+          {state.tasks.length === 0 && <p className="text-sub">Belum ada task.</p>}
+          {state.tasks.slice(0, 10).map((task) => (
+            <div key={task.id} className="glass-soft mb-2 flex flex-wrap items-center gap-3 p-3">
+              <div className="min-w-0 flex-1">
+                <p className="font-bold">{task.title}</p>
+                <p className="truncate text-xs text-sub">{task.instruction || 'Tanpa instruksi'} · {fmtTime(task.updatedAt)}</p>
+              </div>
+              <select className="input !w-auto !py-2 text-sm" value={task.status}
+                onChange={(e) => setTaskStatus(task, e.target.value as TaskStatus)}>
+                {(['pending', 'running', 'waiting', 'completed', 'failed', 'paused'] as TaskStatus[]).map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </select>
+            </div>
+          ))}
+        </section>
+      </div>
+    );
+  }
+
+  function renderMcp() {
+    return (
+      <div className="space-y-5">
+        <section className="glass p-5">
+          <h3 className="mb-1 flex items-center gap-2 text-lg font-extrabold"><PlugZap className="text-accent" /> MCP Connections</h3>
+          <p className="text-sm text-sub">
+            Claude App terhubung ke endpoint MCP ini sebagai Custom Connector. Website tidak memakai Claude API
+            dan tidak meminta Anthropic API key.
+          </p>
+          <div className="mt-4 grid gap-3 md:grid-cols-3">
+            <div className="glass-soft p-4">
+              <p className="text-xs font-bold uppercase text-sub">Status</p>
+              <p className="mt-1 font-extrabold">{claudeConnected ? 'Siap (Supabase login)' : supabaseConfigured ? 'Supabase terkonfigurasi, belum login' : 'Mode lokal — deploy + Supabase diperlukan'}</p>
+            </div>
+            <div className="glass-soft p-4">
+              <p className="text-xs font-bold uppercase text-sub">Auth</p>
+              <p className="mt-1 font-extrabold">Bearer token (hash SHA-256, expiry 90 hari, bisa dicabut)</p>
+            </div>
+            <div className="glass-soft p-4">
+              <p className="text-xs font-bold uppercase text-sub">Tools</p>
+              <p className="mt-1 font-extrabold">26 tools project/file/task/workspace</p>
+            </div>
+          </div>
+          <div className="glass-soft mt-4 flex flex-wrap items-center gap-3 p-4">
+            <code className="min-w-0 flex-1 truncate font-mono text-sm">{mcpEndpoint}</code>
+            <button className="btn-ghost" onClick={async () => {
+              await navigator.clipboard.writeText(mcpEndpoint);
+              log('info', 'Endpoint MCP disalin.');
+            }}><Copy size={16} /> Copy Endpoint</button>
+          </div>
+          <ol className="mt-4 list-decimal space-y-1 pl-5 text-sm text-sub">
+            <li>Deploy project ini ke Vercel dan isi env Supabase (lihat docs/CLAUDE-MCP.md).</li>
+            <li>Login di website ini, lalu buat token MCP di bawah.</li>
+            <li>Di Claude App: Settings → Connectors → Add custom connector, isi URL endpoint di atas.</li>
+            <li>Bila Claude meminta OAuth dan tidak menerima bearer token manual, ikuti catatan jujur di docs/CLAUDE-MCP.md — jangan mengarang format config.</li>
+          </ol>
+        </section>
+        <section className="glass p-5">
+          <div className="mb-3 flex flex-wrap items-center gap-3">
+            <h3 className="font-extrabold">Token MCP</h3>
+            <button className="btn-primary ml-auto" onClick={() => void createMcpToken()}>
+              <KeyRound size={16} /> Buat Token
+            </button>
+          </div>
+          {newToken && (
+            <div className="mb-3 rounded-2xl border border-warn bg-warn/15 p-4">
+              <p className="mb-1 text-sm font-extrabold">Token baru — salin sekarang, tidak ditampilkan lagi:</p>
+              <code className="break-all font-mono text-xs">{newToken}</code>
+              <div className="mt-2 flex gap-2">
+                <button className="btn-ghost !py-2 text-sm" onClick={async () => {
+                  await navigator.clipboard.writeText(newToken);
+                  log('info', 'Token MCP disalin.');
+                }}><Copy size={14} /> Salin</button>
+                <button className="btn-ghost !py-2 text-sm" onClick={() => setNewToken(null)}>Sembunyikan</button>
+              </div>
+            </div>
+          )}
+          {state.tokens.length === 0 && <p className="text-sub">Belum ada token.</p>}
+          {state.tokens.map((t) => (
+            <div key={t.id} className="glass-soft mb-2 flex flex-wrap items-center gap-3 p-3 text-sm">
+              <KeyRound size={16} className="text-accent" />
+              <span className="font-mono">{t.prefix}…</span>
+              <span className="text-sub">dibuat {fmtTime(t.createdAt)}</span>
+              <span className="text-sub">{t.expiresAt ? `kedaluwarsa ${fmtTime(t.expiresAt)}` : 'tanpa expiry'}</span>
+              {t.revokedAt
+                ? <span className="chip bg-err/15 text-err">Dicabut</span>
+                : <button className="btn-ghost ml-auto !px-3 !py-1.5 text-xs" onClick={() => void revokeToken(t.id)}>Cabut</button>}
+            </div>
+          ))}
+        </section>
+      </div>
+    );
+  }
+
+  function renderHistory() {
+    return (
+      <div className="space-y-5">
+        <section className="glass p-5">
+          <h3 className="mb-3 text-lg font-extrabold">Task History</h3>
+          {state.tasks.length === 0 && <p className="text-sub">Belum ada task.</p>}
+          {state.tasks.map((task) => (
+            <div key={task.id} className="glass-soft mb-2 p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <b>{task.title}</b>
+                <span className="chip bg-peach text-ink">{task.status}</span>
+                <span className="ml-auto text-xs text-sub">{fmtTime(task.updatedAt)}</span>
+              </div>
+              <p className="mt-1 text-sm text-sub">{task.instruction}</p>
+              {task.filesModified.length > 0 && (
+                <p className="mt-1 font-mono text-xs">File: {task.filesModified.join(', ')}</p>
+              )}
+            </div>
+          ))}
+        </section>
+        <section className="glass p-5">
+          <h3 className="mb-3 font-extrabold">Semua Aktivitas</h3>
+          {state.activities.map((a) => (
+            <div key={a.id} className="flex items-start gap-3 border-b border-line/40 py-2 last:border-0">
+              {activityIcon(a.status)}
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-bold">{a.title}</p>
+                {a.detail && <p className="text-xs text-sub">{a.detail}</p>}
+              </div>
+              <span className="text-xs text-sub">{fmtTime(a.createdAt)}</span>
+            </div>
+          ))}
+        </section>
+      </div>
+    );
+  }
+
+  function renderCheckpoints() {
+    return (
+      <div className="space-y-5">
+        <section className="glass p-5">
+          <h3 className="mb-3 text-lg font-extrabold">Simpan Checkpoint{project ? ` — ${project.name}` : ''}</h3>
+          <div className="grid gap-3 md:grid-cols-3">
+            <input className="input" placeholder="Judul checkpoint" value={checkpointForm.title}
+              onChange={(e) => setCheckpointForm({ ...checkpointForm, title: e.target.value })} />
+            <input className="input" placeholder="Pekerjaan tersisa" value={checkpointForm.pendingWork}
+              onChange={(e) => setCheckpointForm({ ...checkpointForm, pendingWork: e.target.value })} />
+            <input className="input" placeholder="Instruksi resume (opsional)" value={checkpointForm.resumeInstructions}
+              onChange={(e) => setCheckpointForm({ ...checkpointForm, resumeInstructions: e.target.value })} />
+          </div>
+          <button className="btn-primary mt-3" onClick={saveCheckpoint} disabled={!project}>
+            <BookmarkCheck size={16} /> Simpan Checkpoint
+          </button>
+        </section>
+        <section className="glass p-5">
+          <h3 className="mb-3 font-extrabold">Checkpoint Tersimpan</h3>
+          {state.checkpoints.length === 0 && <p className="text-sub">Belum ada checkpoint.</p>}
+          {state.checkpoints.map((c) => (
+            <article key={c.id} className="glass-soft mb-3 p-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <b>{c.title}</b>
+                <span className="chip bg-peach text-ink">{c.snapshot.length} file</span>
+                <span className="text-xs text-sub">{fmtTime(c.createdAt)}</span>
+                <div className="ml-auto flex gap-2">
+                  <button className="btn-ghost !px-3 !py-2 text-sm" onClick={() => {
+                    const current = project?.files.find((f) => f.path === 'index.html');
+                    const snap = c.snapshot.find((f) => f.path === 'index.html');
+                    if (current && snap) {
+                      setDiffTarget({ path: 'index.html', before: snap.content, after: buffers['index.html'] ?? current.content, label: `Checkpoint vs sekarang` });
+                    } else window.alert('index.html tidak ada di checkpoint/project aktif.');
+                  }}><GitCompareArrows size={14} /> Diff</button>
+                  <button className="btn-primary !px-3 !py-2 text-sm" onClick={() => restoreCheckpoint(c)}>
+                    <RotateCcw size={14} /> Restore
+                  </button>
+                </div>
+              </div>
+              {c.pendingWork && <p className="mt-2 text-sm"><b>Tersisa:</b> {c.pendingWork}</p>}
+              {c.resumeInstructions && <p className="mt-1 text-sm text-sub"><b>Resume:</b> {c.resumeInstructions}</p>}
+            </article>
+          ))}
+        </section>
+      </div>
+    );
+  }
+
+  function renderSettings() {
+    const s = state.settings;
+    const patch = (partial: Partial<StudioState['settings']>) =>
+      update((prev) => ({ ...prev, settings: { ...prev.settings, ...partial } }));
+    return (
+      <div className="grid gap-5 lg:grid-cols-2">
+        <section className="glass space-y-4 p-5">
+          <h3 className="text-lg font-extrabold">Profil & Workspace</h3>
+          <label className="block text-sm font-bold">Nama tampilan
+            <input className="input mt-1" value={s.displayName} onChange={(e) => patch({ displayName: e.target.value })} />
+          </label>
+          <label className="flex items-center gap-2 text-sm font-bold">
+            <input type="checkbox" checked={s.autosave} onChange={(e) => patch({ autosave: e.target.checked })} /> Autosave
+          </label>
+          <label className="flex items-center gap-2 text-sm font-bold">
+            <input type="checkbox" checked={s.autoPreview} onChange={(e) => patch({ autoPreview: e.target.checked })} /> Auto Preview
+          </label>
+          <label className="block text-sm font-bold">Viewport default
+            <select className="input mt-1" value={s.defaultViewport}
+              onChange={(e) => { patch({ defaultViewport: e.target.value as typeof s.defaultViewport }); setViewport(e.target.value as typeof viewport); }}>
+              <option value="desktop">Desktop</option>
+              <option value="tablet">Tablet</option>
+              <option value="mobile">Mobile</option>
+            </select>
+          </label>
+          <label className="block text-sm font-bold">Ukuran font editor: {s.editorFontSize}px
+            <input type="range" min={11} max={18} value={s.editorFontSize} className="w-full"
+              onChange={(e) => patch({ editorFontSize: Number(e.target.value) })} />
+          </label>
+          <label className="flex items-center gap-2 text-sm font-bold">
+            <input type="checkbox" checked={s.notifications} onChange={(e) => patch({ notifications: e.target.checked })} />
+            Notifikasi task selesai
+          </label>
+          <button className="btn-ghost" onClick={async () => {
+            if (!('Notification' in window)) { globalThis.alert('Browser tidak mendukung Notification API.'); return; }
+            const permission = await Notification.requestPermission();
+            log(permission === 'granted' ? 'success' : 'warn', `Izin notifikasi browser: ${permission}`);
+          }}><Bell size={16} /> Minta Izin Notifikasi Browser</button>
+        </section>
+        <section className="glass space-y-3 p-5">
+          <h3 className="text-lg font-extrabold">Akun & Keamanan</h3>
+          <p className="text-sm text-sub">
+            Supabase: <b>{supabaseConfigured ? 'terkonfigurasi' : 'belum dikonfigurasi (mode lokal)'}</b><br />
+            Login: <b>{authEmail ?? 'belum login'}</b><br />
+            Storage lokal: <b>{fmtBytes(stats.storage)}</b>
+          </p>
+          {supabaseConfigured && !authEmail && (
+            <div className="space-y-2">
+              <input className="input" type="email" placeholder="Email" value={authForm.email}
+                onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })} />
+              <input className="input" type="password" placeholder="Password" value={authForm.password}
+                onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })} />
+              <div className="flex flex-wrap gap-2">
+                <button className="btn-primary" onClick={() => void authAction('in')}>Login</button>
+                <button className="btn-ghost" onClick={() => void authAction('up')}>Sign Up</button>
+                <button className="btn-ghost" onClick={() => void authAction('reset')}>Reset Password</button>
+              </div>
+            </div>
+          )}
+          {supabaseConfigured && authEmail && (
+            <button className="btn-ghost" onClick={async () => { await supabase?.auth.signOut(); }}>
+              <LogOut size={16} /> Logout
+            </button>
+          )}
+          {authMessage && <p className="rounded-2xl bg-peach p-3 text-sm font-bold">{authMessage}</p>}
+          <p className="flex items-start gap-2 text-sm text-sub">
+            <ShieldCheck size={18} className="mt-0.5 shrink-0 text-ok" />
+            Service-role key dan secret MCP tidak pernah masuk frontend. Token hanya disimpan sebagai hash.
+          </p>
+          <button className="btn-ghost" onClick={() => setPage('mcp')}><PlugZap size={16} /> Pengaturan MCP</button>
+        </section>
+      </div>
+    );
+  }
+
+  if (supabaseConfigured && !authEmail && !authGateDismissed) {
+    return (
+      <div className="flex min-h-full items-center justify-center p-4">
+        <section className="glass w-full max-w-md p-7">
+          <div className="mb-1 flex items-center gap-3">
+            <span className="bg-gradient-to-r from-magenta to-violet bg-clip-text text-4xl font-black text-transparent">N7</span>
+            <div>
+              <h1 className="text-xl font-extrabold leading-tight">Nayo7See AI Studio</h1>
+              <p className="text-xs text-sub">Code • Build • Innovate</p>
+            </div>
+          </div>
+          <p className="mb-4 mt-3 text-sm text-sub">Login Supabase untuk sinkronisasi cloud dan MCP, atau lanjut mode lokal.</p>
+          <div className="space-y-2">
+            <input className="input" type="email" placeholder="Email" value={authForm.email}
+              onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })} />
+            <input className="input" type="password" placeholder="Password" value={authForm.password}
+              onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })} />
+            <button className="btn-primary w-full justify-center" onClick={() => void authAction('in')}>Login</button>
+            <div className="flex gap-2">
+              <button className="btn-ghost flex-1 justify-center" onClick={() => void authAction('up')}>Sign Up</button>
+              <button className="btn-ghost flex-1 justify-center" onClick={() => void authAction('reset')}>Reset Password</button>
+            </div>
+            <button className="btn-ghost w-full justify-center" onClick={() => setAuthGateDismissed(true)}>
+              Lanjut Mode Lokal
+            </button>
+          </div>
+          {authMessage && <p className="mt-3 rounded-2xl bg-peach p-3 text-sm font-bold">{authMessage}</p>}
+        </section>
+      </div>
+    );
+  }
+
+  const diff = diffTarget ? diffLines(diffTarget.before, diffTarget.after) : [];
+  const diffCount = diffStats(diff);
+
+  return (
+    <div className="min-h-full">
+      <input ref={importInput} type="file" accept=".zip" className="hidden"
+        onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleImport(f); e.target.value = ''; }} />
+
+      {/* Sidebar */}
+      <div className={`fixed inset-0 z-40 bg-black/30 lg:hidden ${sidebarOpen ? '' : 'pointer-events-none opacity-0'}`}
+        onClick={() => setSidebarOpen(false)} />
+      <aside className={`fixed inset-y-0 left-0 z-50 flex w-72 flex-col gap-1 overflow-y-auto border-r border-line/60 bg-cream/95 p-4 backdrop-blur transition-transform lg:translate-x-0 ${sidebarOpen ? '' : '-translate-x-full'}`}>
+        <div className="mb-4 flex items-center gap-3 px-1">
+          <span className="bg-gradient-to-r from-magenta to-violet bg-clip-text text-4xl font-black text-transparent">N7</span>
+          <div>
+            <p className="font-extrabold leading-tight">Nayo7See<br />AI Studio</p>
+            <p className="text-[11px] text-sub">Code • Build • Innovate</p>
+          </div>
+          <button className="icon-btn ml-auto lg:hidden" onClick={() => setSidebarOpen(false)}><X size={16} /></button>
+        </div>
+        {NAV.map(({ page: p, label, icon: Icon }) => (
+          <button key={p} className={`nav-item ${page === p ? 'active' : ''}`}
+            onClick={() => { setPage(p); setSidebarOpen(false); }}>
+            <Icon size={19} /> {label}
+          </button>
+        ))}
+        <div className="glass-soft mt-4 p-3 text-sm">
+          <div className="flex items-center justify-between font-bold">
+            Claude Connector
+            <span className={`chip ${claudeConnected ? 'bg-ok/15 text-ok' : 'bg-warn/20 text-[#9a6a14]'}`}>
+              <span className={`h-2 w-2 rounded-full ${claudeConnected ? 'bg-ok' : 'bg-warn'}`} />
+              {claudeConnected ? 'Online' : 'Lokal'}
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-sub">{claudeConnected ? 'MCP Connected' : 'MCP belum terhubung — lihat MCP Connections'}</p>
+        </div>
+        <div className="mt-3 rounded-3xl bg-gradient-to-br from-violet/15 to-magenta/15 p-4">
+          <p className="flex items-center gap-2 font-extrabold"><Crown size={18} className="text-warn" /> Upgrade to Pro</p>
+          <p className="mt-1 text-xs text-sub">Unlock more powerful features &amp; higher limits.</p>
+          <button className="btn-primary mt-3 !py-2 text-sm" onClick={() => {
+            log('info', 'Pro belum dijual di build ini; semua fitur lokal tetap gratis dan berfungsi.');
+            window.alert('Pro belum dijual di build ini. Semua fitur lokal tetap berfungsi penuh.');
+          }}>Go Pro →</button>
+        </div>
+        <div className="glass-soft mt-auto flex items-center gap-3 p-3">
+          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-accent to-magenta font-extrabold text-white">
+            {state.settings.displayName.slice(0, 1).toUpperCase()}
+          </span>
+          <div className="min-w-0">
+            <p className="truncate text-sm font-extrabold">{state.settings.displayName}</p>
+            <p className="text-xs text-sub">{authEmail ?? 'Free Plan · Mode Lokal'}</p>
+          </div>
+        </div>
+      </aside>
+
+      <div className="lg:pl-72">
+        {/* Topbar */}
+        <header className="sticky top-0 z-30 flex items-center gap-3 border-b border-line/50 bg-base/80 px-4 py-3 backdrop-blur">
+          <button className="icon-btn lg:hidden" onClick={() => setSidebarOpen(true)}><Menu size={18} /></button>
+          <button className="input flex max-w-xl flex-1 items-center gap-2 text-left text-sub"
+            onClick={() => setSearchOpen(true)}>
+            <Search size={16} />
+            <span className="flex-1 truncate">Search project, file or command…</span>
+            <kbd className="rounded-md bg-peach px-2 py-0.5 text-[11px] font-bold text-ink">Ctrl + K</kbd>
+          </button>
+          <span className={`chip ${online ? 'bg-ok/15 text-ok' : 'bg-err/15 text-err'}`}>
+            <span className={`h-2 w-2 rounded-full ${online ? 'bg-ok' : 'bg-err'}`} />
+            {online ? 'Online' : 'Offline'}
+          </span>
+          <div className="relative">
+            <button className="icon-btn" title="Notifikasi aktivitas" onClick={() => setBellOpen((v) => !v)}>
+              <Bell size={18} />
+              {state.activities.length > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-err text-[10px] font-bold text-white">
+                  {Math.min(9, state.activities.length)}
+                </span>
+              )}
+            </button>
+            {bellOpen && (
+              <div className="glass absolute right-0 top-12 z-50 w-80 p-3">
+                <p className="mb-2 font-extrabold">Aktivitas Terakhir</p>
+                {state.activities.slice(0, 6).map((a) => (
+                  <div key={a.id} className="flex gap-2 border-b border-line/40 py-2 text-sm last:border-0">
+                    {activityIcon(a.status)}
+                    <span className="min-w-0 flex-1 truncate font-bold">{a.title}</span>
+                  </div>
+                ))}
+                {state.activities.length === 0 && <p className="text-sm text-sub">Belum ada aktivitas.</p>}
+              </div>
+            )}
+          </div>
+          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-violet to-magenta font-extrabold text-white">
+            {state.settings.displayName.slice(0, 1).toUpperCase()}
+          </span>
+        </header>
+
+        <main className="mx-auto max-w-[1500px] p-4 pb-10">
+          {page === 'dashboard' && renderDashboard()}
+          {page === 'projects' && renderProjects()}
+          {page === 'workspace' && renderWorkspace()}
+          {page === 'agent' && renderAgent()}
+          {page === 'mcp' && renderMcp()}
+          {page === 'history' && renderHistory()}
+          {page === 'checkpoints' && renderCheckpoints()}
+          {page === 'settings' && renderSettings()}
+          <footer className="mt-8 flex flex-wrap items-center gap-3 text-xs text-sub">
+            <span className="flex items-center gap-1.5"><CircleDot size={12} className="text-magenta" /> Nayo7See AI Studio v1.0.0</span>
+            <span className="mx-auto">Power by Claude • MCP • Supabase • Vercel</span>
+            <span className="flex items-center gap-1.5"><ShieldCheck size={14} className="text-ok" /> Secure &amp; Reliable</span>
+          </footer>
+        </main>
+      </div>
+
+      {/* Ctrl+K search */}
+      {searchOpen && (
+        <div className="fixed inset-0 z-[60] flex items-start justify-center bg-black/35 p-4 pt-24"
+          onClick={() => setSearchOpen(false)}>
+          <div className="glass w-full max-w-lg p-4" onClick={(e) => e.stopPropagation()}>
+            <input autoFocus className="input" placeholder="Cari project, file, atau halaman…"
+              value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setSearchOpen(false);
+                if (e.key === 'Enter' && searchResults[0]) { searchResults[0].action(); setSearchOpen(false); }
+              }} />
+            <div className="mt-2 max-h-80 overflow-auto">
+              {searchResults.map((r, i) => (
+                <button key={i} className="w-full rounded-xl p-3 text-left font-bold hover:bg-peach"
+                  onClick={() => { r.action(); setSearchOpen(false); }}>{r.label}</button>
+              ))}
+              {searchQuery && searchResults.length === 0 && (
+                <p className="p-3 text-sm text-sub">Tidak ada hasil untuk “{searchQuery}”.</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Diff viewer */}
+      {diffTarget && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4"
+          onClick={() => setDiffTarget(null)}>
+          <div className="glass flex max-h-[85vh] w-full max-w-3xl flex-col p-5" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <GitCompareArrows className="text-accent" />
+              <b className="font-mono">{diffTarget.path}</b>
+              <span className="chip bg-peach text-ink">{diffTarget.label}</span>
+              <span className="chip bg-ok/15 text-ok">+{diffCount.added}</span>
+              <span className="chip bg-err/15 text-err">−{diffCount.removed}</span>
+              <button className="icon-btn ml-auto" onClick={() => setDiffTarget(null)}><X size={16} /></button>
+            </div>
+            <div className="scroll-thin overflow-auto rounded-3xl bg-runtime p-4 font-mono text-xs leading-5">
+              {diff.map((line, i) => (
+                <p key={i} className={
+                  line.type === 'add' ? 'bg-ok/15 text-[#8ff0bd]'
+                    : line.type === 'del' ? 'bg-err/15 text-[#ffb3b3]' : 'text-white/60'
+                }>
+                  <span className="inline-block w-14 select-none text-white/35">
+                    {line.oldNo ?? ''}{line.oldNo && line.newNo ? '→' : ''}{line.newNo ?? ''}
+                  </span>
+                  {line.type === 'add' ? '+ ' : line.type === 'del' ? '− ' : '  '}{line.text || ' '}
+                </p>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
