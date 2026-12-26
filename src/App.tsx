@@ -361,20 +361,36 @@ export default function App() {
   ): Promise<Project> => {
     if (!supabase) return projectToUpload;
     const existingCloudId = cloudIdOf(projectToUpload);
+    // Project yang sedang dihapus tidak boleh diunggah lagi oleh sync/push
+    // yang terlanjur berjalan: baris projects-nya sudah hilang, sehingga
+    // upsert project_files melanggar foreign key (error di console user).
+    if (existingCloudId && deletingCloudIdsRef.current.has(existingCloudId)) {
+      return projectToUpload;
+    }
     let cloudId = existingCloudId;
     if (cloudId) {
-      const { error } = await supabase.from('projects').update({
+      const { data: updatedRows, error } = await supabase.from('projects').update({
         name: projectToUpload.name, description: projectToUpload.description,
         updated_at: new Date(projectToUpload.updatedAt).toISOString(),
         last_opened_at: new Date(projectToUpload.lastOpenedAt).toISOString(),
-      }).eq('id', cloudId).eq('owner_id', userId);
+      }).eq('id', cloudId).eq('owner_id', userId).select('id');
       if (error) throw new Error(error.message);
-    } else {
+      if (!updatedRows || updatedRows.length === 0) {
+        // Baris cloud sudah tidak ada (dihapus di sisi lain): jangan upsert
+        // file ke project_id basi (foreign key). Buat baris project baru
+        // seperti perilaku merge untuk cloudId basi.
+        cloudId = null;
+      }
+    }
+    if (!cloudId) {
       const { data, error } = await supabase.from('projects').insert({
         owner_id: userId, name: projectToUpload.name, description: projectToUpload.description,
       }).select('id').single();
       if (error || !data) throw new Error(error?.message ?? 'Gagal membuat project cloud.');
       cloudId = (data as { id: string }).id;
+    }
+    if (existingCloudId && deletingCloudIdsRef.current.has(existingCloudId)) {
+      return projectToUpload;
     }
     if (projectToUpload.files.length > 0) {
       const { error } = await supabase.from('project_files').upsert(
