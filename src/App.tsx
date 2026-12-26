@@ -49,7 +49,7 @@ import {
   animateBannerEnter, animateDrawerItems, animateModalEnter, animatePageEnter, animateStatusDots,
 } from './lib/anim';
 import {
-  APK_DOWNLOAD_URL, readAppBannerDismissedAt, shouldShowAppBanner,
+  APK_DOWNLOAD_URL, currentAndroidSignals, readAppBannerDismissedAt, shouldShowAppBanner,
   writeAppBannerDismissedAt,
 } from './lib/appBanner';
 import {
@@ -152,7 +152,7 @@ export default function App() {
   // aplikasi Studio, dan pilihan tutup diingat 7 hari.
   const [appBannerVisible, setAppBannerVisible] = useState(() =>
     shouldShowAppBanner(
-      navigator.userAgent,
+      currentAndroidSignals(),
       readAppBannerDismissedAt(window.localStorage),
     ));
   const appBannerRef = useRef<HTMLDivElement | null>(null);
@@ -171,12 +171,12 @@ export default function App() {
     if (!appBannerVisible) return null;
     return (
       <div ref={appBannerRef} role="region" aria-label="Unduh aplikasi Android"
-        className="glass mx-3 mt-3 flex flex-wrap items-center gap-3 p-3 sm:mx-4">
+        className="glass relative z-20 mx-3 mt-3 flex flex-wrap items-center gap-3 border-2 !border-magenta/60 p-3 shadow-[0_0_28px_rgba(217,70,239,0.35)] sm:mx-4">
         <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-violet to-magenta font-black text-white">
           N7
         </span>
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-extrabold leading-snug">Download Aplikasi Android</p>
+          <p className="text-base font-extrabold leading-snug text-ink">Install Aplikasi Nayo7See AI Studio</p>
           <p className="text-xs leading-snug text-sub">
             Minimal Android 8.0 ke atas · ±4,8 MB
           </p>
@@ -187,7 +187,7 @@ export default function App() {
         </button>
         <a href={APK_DOWNLOAD_URL} download="Nayo7See-AI-Studio.apk"
           className="btn-primary w-full justify-center !py-2.5 text-sm">
-          <Download size={15} /> Download APK
+          <Download size={16} /> Install Sekarang
         </a>
       </div>
     );
@@ -3373,8 +3373,8 @@ export default function App() {
 
       <div className="lg:pl-72">
         {/* Topbar */}
-        <header className="sticky top-0 z-30 flex max-w-full items-center gap-2 overflow-hidden border-b border-line/50 bg-base/80 px-3 py-3 backdrop-blur sm:gap-3 sm:px-4">
-          <button className="icon-btn lg:hidden" onClick={() => setSidebarOpen(true)}><Menu size={18} /></button>
+        <header className="sticky top-0 z-30 flex max-w-full items-center gap-2 border-b border-line/50 bg-base/80 px-3 py-3 backdrop-blur sm:gap-3 sm:px-4">
+          <button className="icon-btn shrink-0 lg:hidden" onClick={() => setSidebarOpen(true)}><Menu size={18} /></button>
           <button className="input flex min-w-0 max-w-xl flex-1 items-center gap-2 text-left text-sub"
             onClick={() => setSearchOpen(true)}>
             <Search size={16} />
@@ -3385,13 +3385,13 @@ export default function App() {
             <span className={`anim-status-dot h-2 w-2 rounded-full ${online ? 'bg-ok' : 'bg-err'}`} />
             {online ? 'Online' : 'Offline'}
           </span>
-          <button className="icon-btn" onClick={toggleTheme}
+          <button className="icon-btn shrink-0" onClick={toggleTheme}
             title={state.settings.theme === 'dark' ? 'Mode Light (putih polos)' : 'Mode Dark (ungu neon)'}
             aria-label={state.settings.theme === 'dark' ? 'Aktifkan mode light' : 'Aktifkan mode dark'}>
             {state.settings.theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
           </button>
-          <div className="relative">
-            <button className="icon-btn" title="Notifikasi aktivitas" onClick={() => setBellOpen((v) => !v)}>
+          <div className="relative z-40 shrink-0">
+            <button className="icon-btn relative shrink-0" title="Notifikasi aktivitas" aria-label="Notifikasi aktivitas" onClick={() => setBellOpen((v) => !v)}>
               <Bell size={18} />
               {state.activities.length > 0 && (
                 <span className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-err text-[10px] font-bold text-white">

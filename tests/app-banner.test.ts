@@ -31,6 +31,46 @@ describe('banner aplikasi Android', () => {
     expect(shouldShowAppBanner(ANDROID_DESKTOP_MODE_UA, null)).toBe(false);
   });
 
+  it('tampil di Chrome Android mode desktop lewat client hints', () => {
+    const signals = {
+      userAgent: ANDROID_DESKTOP_MODE_UA,
+      clientHintPlatform: 'Android',
+      maxTouchPoints: 5,
+      coarsePointer: true,
+      screenWidth: 390,
+    };
+    expect(isAndroidBrowser(signals)).toBe(true);
+    expect(shouldShowAppBanner(signals, null)).toBe(true);
+  });
+
+  it('tampil di mode desktop tanpa client hints lewat sentuh + layar kecil', () => {
+    expect(isAndroidBrowser({
+      userAgent: ANDROID_DESKTOP_MODE_UA,
+      clientHintPlatform: null,
+      maxTouchPoints: 5,
+      coarsePointer: true,
+      screenWidth: 390,
+    })).toBe(true);
+  });
+
+  it('desktop asli tidak tertipu sinyal sentuh', () => {
+    // Windows sentuh layar besar
+    expect(isAndroidBrowser({
+      userAgent: DESKTOP_UA, clientHintPlatform: 'Windows',
+      maxTouchPoints: 10, coarsePointer: false, screenWidth: 1920,
+    })).toBe(false);
+    // Linux desktop asli layar besar
+    expect(isAndroidBrowser({
+      userAgent: ANDROID_DESKTOP_MODE_UA, clientHintPlatform: 'Linux',
+      maxTouchPoints: 0, coarsePointer: false, screenWidth: 1920,
+    })).toBe(false);
+    // iOS tetap tidak
+    expect(isAndroidBrowser({
+      userAgent: IOS_UA, clientHintPlatform: 'iOS',
+      maxTouchPoints: 5, coarsePointer: true, screenWidth: 390,
+    })).toBe(false);
+  });
+
   it('tidak tampil di dalam aplikasi Studio sendiri', () => {
     expect(isStudioAndroidApp(APP_UA)).toBe(true);
     expect(isAndroidBrowser(APP_UA)).toBe(false);
