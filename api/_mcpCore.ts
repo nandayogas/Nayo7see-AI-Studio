@@ -205,12 +205,21 @@ export async function handleJsonRpc(
   const fail = (code: number, message: string) => ({ jsonrpc: '2.0', id, error: { code, message } });
   try {
     switch (request.method) {
-      case 'initialize':
+      case 'initialize': {
+        // Echo the client's protocol version when we support it, otherwise
+        // answer with our latest. Never reject initialize over the version.
+        const supported = ['2025-06-18', '2025-03-26', '2024-11-05'];
+        const requested = request.params?.protocolVersion;
+        const protocolVersion =
+          typeof requested === 'string' && supported.includes(requested)
+            ? requested
+            : supported[0];
         return reply({
-          protocolVersion: '2025-03-26',
-          capabilities: { tools: {} },
+          protocolVersion,
+          capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'nayo7see-ai-studio', version: '1.0.0' },
         });
+      }
       case 'notifications/initialized':
       case 'notifications/cancelled':
         return null;

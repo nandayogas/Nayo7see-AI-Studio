@@ -6,7 +6,11 @@
  */
 import { createHash } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { handleJsonRpc, type JsonRpcRequest, type McpDbAdapter } from './_mcpCore';
+// NOTE: explicit .js extension is required. This package is ESM
+// ("type": "module") and Vercel compiles TS functions without bundling
+// local imports, so Node ESM resolution fails on extensionless paths
+// (ERR_MODULE_NOT_FOUND -> FUNCTION_INVOCATION_FAILED in production).
+import { handleJsonRpc, type JsonRpcRequest, type McpDbAdapter } from './_mcpCore.js';
 
 interface VercelRequest {
   method?: string;
@@ -290,71 +294,106 @@ function makeAdapter(db: SupabaseClient): McpDbAdapter {
   };
 }
 
-export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
-  res.setHeader('Cache-Control', 'no-store');
-  if (req.method === 'GET') {
-    res.status(200).json({
-      name: 'nayo7see-ai-studio', version: '1.0.0', transport: 'streamable-http',
-      note: 'POST JSON-RPC 2.0 with Authorization: Bearer <token>.',
-    });
-    return;
-  }
-  if (req.method !== 'POST') {
-    res.status(405).json({ error: 'Method not allowed' });
-    return;
-  }
-  const header = req.headers.authorization;
-  const authHeader = Array.isArray(header) ? header[0] : header;
-  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-  if (!token) {
-    res.status(401).json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Missing bearer token' } });
-    return;
-  }
-  let db: SupabaseClient;
-  try {
-    db = supabaseAdmin();
-  } catch (error) {
-    res.status(503).json({ jsonrpc: '2.0', id: null, error: { code: -32002, message: (error as Error).message } });
-    return;
-  }
-  const tokenHash = createHash('sha256').update(token).digest('hex');
-  const { data: connection } = await db.from('mcp_connections')
-    .select('id,owner_id,expires_at,revoked_at').eq('token_hash', tokenHash).single();
-  if (!connection) {
-    res.status(401).json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Invalid token' } });
-    return;
-  }
-  const conn = connection as { id: string; owner_id: string; expires_at: string | null; revoked_at: string | null };
-  if (conn.revoked_at || (conn.expires_at && new Date(conn.expires_at).getTime() < Date.now())) {
-    res.status(401).json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Token revoked or expired' } });
-    return;
-  }
-  if (rateLimited(conn.id)) {
-    res.status(429).json({ jsonrpc: '2.0', id: null, error: { code: -32003, message: 'Rate limit exceeded' } });
-    return;
-  }
-  await db.from('mcp_connections')
-    .update({ last_used_at: new Date().toISOString() }).eq('id', conn.id);
+function headerValue(req: VercelRequest, name: string): string {
+  const value = req.headers[name];
+  return (Array.isArray(value) ? value[0] : value) ?? '';
+}
 
-  const body = (typeof req.body === 'string' ? JSON.parse(req.body) : req.body) as
-    JsonRpcRequest | JsonRpcRequest[] | undefined;
-  if (!body) {
-    res.status(400).json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Empty body' } });
-    return;
-  }
-  const auth = { userId: conn.owner_id, connectionId: conn.id };
-  const adapter = makeAdapter(db);
-  if (Array.isArray(body)) {
-    const results = [];
-    for (const item of body) {
-      const result = await handleJsonRpc(adapter, auth, item);
-      if (result) results.push(result);
+function extractToken(req: VercelRequest): string {
+  // Claude custom connectors send the API key either as a Bearer token or
+  // in an x-api-key header depending on the chosen sign-in method.
+  const auth = headerValue(req, 'authorization').trim();
+  if (auth.toLowerCase().startsWith('bearer ')) return auth.slice(7).trim();
+  return headerValue(req, 'x-api-key').trim() || headerValue(req, 'api-key').trim();
+}
+
+function rpcError(res: VercelResponse, status: number, code: number, message: string): void {
+  res.status(status).json({ jsonrpc: '2.0', id: null, error: { code, message } });
+}
+
+export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    // Streamable HTTP: this server answers POST with plain JSON. It does not
+    // offer a server-initiated SSE stream, so GET/DELETE are 405 per spec.
+    // Accept: application/json, text/event-stream and any MCP-Protocol-Version
+    // header are accepted as-is; JSON responses are valid for both.
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST');
+      rpcError(res, 405, -32000, 'Method not allowed: use POST');
+      return;
     }
-    if (results.length === 0) { res.status(202).end(); return; }
-    res.status(200).json(results);
-    return;
+    const token = extractToken(req);
+    if (!token) {
+      res.setHeader('WWW-Authenticate', 'Bearer');
+      rpcError(res, 401, -32001, 'Missing bearer token');
+      return;
+    }
+    let db: SupabaseClient;
+    try {
+      db = supabaseAdmin();
+    } catch (error) {
+      rpcError(res, 503, -32002, error instanceof Error ? error.message : 'Server not configured');
+      return;
+    }
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    const { data: connection, error: lookupError } = await db.from('mcp_connections')
+      .select('id,owner_id,expires_at,revoked_at').eq('token_hash', tokenHash).maybeSingle();
+    if (lookupError) {
+      rpcError(res, 503, -32002, 'Token lookup failed');
+      return;
+    }
+    if (!connection) {
+      res.setHeader('WWW-Authenticate', 'Bearer');
+      rpcError(res, 401, -32001, 'Invalid token');
+      return;
+    }
+    const conn = connection as { id: string; owner_id: string; expires_at: string | null; revoked_at: string | null };
+    if (conn.revoked_at || (conn.expires_at && new Date(conn.expires_at).getTime() < Date.now())) {
+      res.setHeader('WWW-Authenticate', 'Bearer');
+      rpcError(res, 401, -32001, 'Token revoked or expired');
+      return;
+    }
+    if (rateLimited(conn.id)) {
+      rpcError(res, 429, -32003, 'Rate limit exceeded');
+      return;
+    }
+    await db.from('mcp_connections')
+      .update({ last_used_at: new Date().toISOString() }).eq('id', conn.id);
+
+    let body: JsonRpcRequest | JsonRpcRequest[] | undefined;
+    try {
+      body = (typeof req.body === 'string' ? JSON.parse(req.body) : req.body) as
+        JsonRpcRequest | JsonRpcRequest[] | undefined;
+    } catch {
+      rpcError(res, 400, -32700, 'Parse error: body is not valid JSON');
+      return;
+    }
+    if (!body || typeof body !== 'object') {
+      rpcError(res, 400, -32700, 'Empty body');
+      return;
+    }
+    const auth = { userId: conn.owner_id, connectionId: conn.id };
+    const adapter = makeAdapter(db);
+    if (Array.isArray(body)) {
+      const results = [];
+      for (const item of body) {
+        const result = await handleJsonRpc(adapter, auth, item);
+        if (result) results.push(result);
+      }
+      if (results.length === 0) { res.status(202).end(); return; }
+      res.status(200).json(results);
+      return;
+    }
+    const result = await handleJsonRpc(adapter, auth, body);
+    if (!result) { res.status(202).end(); return; }
+    res.status(200).json(result);
+  } catch (error) {
+    // Last line of defense: never crash the function with a raw 500.
+    try {
+      rpcError(res, 500, -32603, error instanceof Error ? error.message : 'Internal error');
+    } catch {
+      // Response already sent; nothing else can be done.
+    }
   }
-  const result = await handleJsonRpc(adapter, auth, body);
-  if (!result) { res.status(202).end(); return; }
-  res.status(200).json(result);
 }
