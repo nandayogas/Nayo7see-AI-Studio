@@ -39,7 +39,7 @@ npm run build     # typecheck + vite build ke dist/
    - `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (server saja, jangan prefix VITE_)
 4. Deploy, buka website, sign up/login, lalu buat token di halaman
    **MCP Connections**.
-5. Hubungkan Claude App ke `https://<domain-kamu>/api/mcp`
+5. Hubungkan Claude App ke `https://studio.nayose.my.id/api/mcp`
    (lihat `docs/CLAUDE-MCP.md`, termasuk batasan auth yang jujur).
 
 ## Struktur

@@ -35,7 +35,7 @@ describe('oauthCallbackError', () => {
 
 describe('googleRedirectTo', () => {
   it('memakai origin apa adanya tanpa trailing slash', () => {
-    expect(googleRedirectTo('https://nayo7see-ai-studio.vercel.app')).toBe('https://nayo7see-ai-studio.vercel.app');
+    expect(googleRedirectTo('https://studio.nayose.my.id')).toBe('https://studio.nayose.my.id');
     expect(googleRedirectTo('http://localhost:5173/')).toBe('http://localhost:5173');
   });
 });

@@ -50,12 +50,13 @@ nonaktif dengan penjelasan.
 2. **Supabase Dashboard → Authentication → Providers → Google**: aktifkan,
    tempel Client ID + Client Secret dari langkah 1, simpan.
 3. **Supabase Dashboard → Authentication → URL Configuration**:
-   - **Site URL**: domain produksi kamu, mis.
-     `https://nayo7see-ai-studio.vercel.app`
-   - **Redirect URLs**: tambahkan domain produksi dan alamat dev lokal:
-     - `https://nayo7see-ai-studio.vercel.app/**`
+   - **Site URL**: domain produksi utama:
+     `https://studio.nayose.my.id`
+   - **Redirect URLs**: tambahkan domain produksi, domain lama sebagai
+     alternatif, dan alamat dev lokal:
+     - `https://studio.nayose.my.id/**`
+     - `https://nayo7see-ai-studio.vercel.app/**` (alternatif lama)
      - `http://localhost:5173/**`
-     Ganti domain contoh dengan domain Vercel/custom domain kamu sendiri.
      Tanpa ini, Supabase menolak redirect balik setelah login Google.
 4. Redeploy tidak diperlukan untuk perubahan di Supabase/Google; cukup buka
    website, klik **Login dengan Google**, pilih akun Google, dan kamu

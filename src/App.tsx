@@ -41,6 +41,7 @@ import {
   type ClaimTrialResponse, type PlanStatus,
 } from './lib/plan';
 import { deviceFingerprintHash } from './lib/device';
+import { mcpEndpointFor } from './lib/mcp';
 import {
   filesSignature, githubApiCall, type GithubConnectionStatus,
   type GithubDeployOutcome, type GithubLinkStatus, type GithubRepo,
@@ -1621,7 +1622,7 @@ export default function App() {
     return hits;
   }, [project, fileSearch, buffers]);
 
-  const mcpEndpoint = `${window.location.origin}/api/mcp`;
+  const mcpEndpoint = mcpEndpointFor(window.location.origin);
   const claudeConnected = Boolean(supabaseConfigured && authEmail);
   const sortedProjects = [...state.projects]
     .filter((p) => p.name.toLowerCase().includes(projectQuery.toLowerCase()))
