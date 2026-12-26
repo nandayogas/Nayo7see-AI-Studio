@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as monaco from 'monaco-editor';
 import editorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
 import jsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker';
@@ -41,7 +41,26 @@ interface Props {
  * realtime, restore, import) replaces the model only when the buffer is clean;
  * a dirty buffer is never silently overwritten — App surfaces the conflict.
  */
+/** True saat viewport sempit (HP). Font editor <16px memicu auto-zoom
+ *  browser mobile begitu editor disentuh/fokus, jadi di mobile font
+ *  efektif dipaksa minimal 16px; setting user tetap dihormati di desktop. */
+function useIsMobileViewport(): boolean {
+  const [mobile, setMobile] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChangeMq = (e: MediaQueryListEvent) => setMobile(e.matches);
+    setMobile(mq.matches);
+    mq.addEventListener('change', onChangeMq);
+    return () => mq.removeEventListener('change', onChangeMq);
+  }, []);
+  return mobile;
+}
+
 export default function CodeEditor({ fileKey, path, content, revision, fontSize, onChange, onCursor, onReady }: Props) {
+  const isMobile = useIsMobileViewport();
+  const effectiveFontSize = isMobile ? Math.max(fontSize, 16) : fontSize;
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const stateRef = useRef({ content, revision, dirty: false });
@@ -55,7 +74,7 @@ export default function CodeEditor({ fileKey, path, content, revision, fontSize,
       language: languageOf(path),
       theme: 'vs-dark',
       fontFamily: "'JetBrains Mono', monospace",
-      fontSize,
+      fontSize: effectiveFontSize,
       minimap: { enabled: false },
       automaticLayout: true,
       scrollBeyondLastLine: false,
@@ -90,8 +109,8 @@ export default function CodeEditor({ fileKey, path, content, revision, fontSize,
   }, [fileKey]);
 
   useEffect(() => {
-    editorRef.current?.updateOptions({ fontSize });
-  }, [fontSize]);
+    editorRef.current?.updateOptions({ fontSize: effectiveFontSize });
+  }, [effectiveFontSize]);
 
   useEffect(() => {
     const editor = editorRef.current;
@@ -107,5 +126,5 @@ export default function CodeEditor({ fileKey, path, content, revision, fontSize,
     }
   }, [content, revision]);
 
-  return <div ref={hostRef} className="h-full w-full" aria-label={`Editor ${path}`} />;
+  return <div ref={hostRef} className="editor-host h-full w-full" aria-label={`Editor ${path}`} />;
 }
