@@ -95,9 +95,12 @@ create index if not exists task_activities_idx on public.task_activities (owner_
 
 create table if not exists public.task_checkpoints (
   id uuid primary key default gen_random_uuid(),
-  project_id uuid not null references public.projects (id) on delete cascade,
+  -- Null untuk snapshot otomatis project yang sudah dihapus.
+  project_id uuid references public.projects (id) on delete set null,
   task_id uuid references public.coding_tasks (id) on delete set null,
   owner_id uuid not null references auth.users (id) on delete cascade,
+  project_name text,
+  kind text not null default 'manual' check (kind in ('manual', 'pre-delete')),
   title text not null,
   instruction text not null default '',
   snapshot jsonb not null default '[]'::jsonb,
@@ -108,6 +111,7 @@ create table if not exists public.task_checkpoints (
   created_at timestamptz not null default now()
 );
 create index if not exists checkpoints_project_idx on public.task_checkpoints (project_id, created_at desc);
+create index if not exists checkpoints_owner_created_idx on public.task_checkpoints (owner_id, created_at desc);
 
 create table if not exists public.workspace_events (
   id uuid primary key default gen_random_uuid(),

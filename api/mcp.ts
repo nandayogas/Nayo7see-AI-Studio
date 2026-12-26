@@ -101,11 +101,57 @@ function makeAdapter(db: SupabaseClient): McpDbAdapter {
       return data;
     },
     async deleteProject(userId, projectId) {
-      await requireProject(db, userId, projectId);
+      const project = await requireProject(db, userId, projectId);
+      const projectName = String(project.name ?? 'Project');
+      const { data: files, error: filesError } = await db.from('project_files')
+        .select('path,content,revision').eq('project_id', projectId)
+        .eq('owner_id', userId).order('path');
+      if (filesError) throw new Error(filesError.message);
+      const when = new Date().toLocaleString('id-ID', {
+        day: '2-digit', month: 'short', year: 'numeric',
+        hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta',
+      });
+      const title = `Otomatis sebelum hapus: ${projectName} · ${when}`;
+      // Snapshot mandiri (project_id null) wajib berhasil sebelum hapus,
+      // agar tidak ikut terhapus cascade dan bisa dipulihkan jadi project baru.
+      const { data: checkpoint, error: checkpointError } = await db
+        .from('task_checkpoints').insert({
+          project_id: null,
+          task_id: null,
+          owner_id: userId,
+          project_name: projectName,
+          kind: 'pre-delete',
+          title,
+          instruction: `Snapshot otomatis seluruh file project ${projectName} sebelum dihapus.`,
+          snapshot: files ?? [],
+          completed_work: '',
+          pending_work: '',
+          known_errors: '',
+          resume_instructions:
+            'Pulihkan checkpoint ini dari halaman Checkpoints untuk membuat project baru '
+            + 'dengan seluruh file pada snapshot.',
+        }).select('id').single();
+      if (checkpointError || !checkpoint) {
+        throw new Error(
+          `Snapshot otomatis gagal disimpan: ${checkpointError?.message ?? 'tidak ada respons'}. `
+          + 'Project tidak dihapus. Jalankan migration 0005_pre_delete_checkpoints.sql bila belum.',
+        );
+      }
+      // Checkpoint manual lama dipertahankan sebagai snapshot mandiri.
+      const { error: detachError } = await db.from('task_checkpoints')
+        .update({ project_id: null, project_name: projectName })
+        .eq('project_id', projectId).eq('owner_id', userId);
+      if (detachError) {
+        throw new Error(`Checkpoint lama gagal diamankan: ${detachError.message}. Project tidak dihapus.`);
+      }
       const { error } = await db.from('projects').delete()
         .eq('id', projectId).eq('owner_id', userId);
       if (error) throw new Error(error.message);
-      return { deleted: projectId };
+      return {
+        deleted: projectId,
+        checkpoint_id: (checkpoint as { id: string }).id,
+        checkpoint_title: title,
+      };
     },
     async listFiles(userId, projectId) {
       await requireProject(db, userId, projectId);

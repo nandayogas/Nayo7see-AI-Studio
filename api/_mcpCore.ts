@@ -47,7 +47,7 @@ export const MCP_TOOLS = [
   tool('create_project', 'Create a project', { name: str('Project name'), description: str('Description') }, ['name']),
   tool('get_project', 'Get one project with file list', { project_id: str('Project UUID') }, ['project_id']),
   tool('update_project', 'Rename or re-describe a project', { project_id: str('Project UUID'), name: str('New name'), description: str('New description') }, ['project_id']),
-  tool('delete_project', 'Delete a project and its files', { project_id: str('Project UUID') }, ['project_id']),
+  tool('delete_project', 'Delete a project after saving an automatic pre-delete checkpoint snapshot of all files', { project_id: str('Project UUID') }, ['project_id']),
   tool('get_project_structure', 'List file paths and revisions', { project_id: str('Project UUID') }, ['project_id']),
   tool('list_files', 'List files with sizes and revisions', { project_id: str('Project UUID') }, ['project_id']),
   tool('read_file', 'Read one file', { project_id: str('Project UUID'), path: str('File path') }, ['project_id', 'path']),

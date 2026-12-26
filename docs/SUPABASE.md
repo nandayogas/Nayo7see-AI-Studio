@@ -93,3 +93,14 @@ fine-grained personal access token miliknya (Contents: Read and write,
 Administration: Read and write untuk repo tujuan). Perubahan project
 (edit lokal tersinkron maupun tulisan AI lewat MCP) otomatis menjadi
 commit; repo yang terhubung ke Vercel akan redeploy sendiri.
+
+## Checkpoint otomatis sebelum hapus project (migration 0005)
+
+Jalankan `supabase/migrations/0005_pre_delete_checkpoints.sql` sekali di
+SQL Editor bila project sudah menjalankan migration sebelumnya (instalasi
+baru cukup 0001 versi terbaru). Migration ini membuat
+`task_checkpoints.project_id` boleh null dengan `ON DELETE SET NULL` dan
+menambah `project_name` + `kind`, sehingga snapshot otomatis
+"Otomatis sebelum hapus: <nama project>" tetap tersimpan di database
+setelah project dihapus dan dapat dipulihkan menjadi project baru dari
+halaman Checkpoints.

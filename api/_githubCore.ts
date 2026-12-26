@@ -72,7 +72,19 @@ export function planTreeChanges(
 
 export class GithubError extends Error {
   status: number;
-  constructor(status: number, message: string) { super(message); this.status = status; }
+  githubMessage: string;
+  constructor(status: number, message: string, githubMessage = message) {
+    super(message);
+    this.status = status;
+    this.githubMessage = githubMessage;
+  }
+}
+
+/** GitHub menolak Git Data API pada repo yang belum punya commit. */
+export function isEmptyRepositoryError(error: unknown): boolean {
+  return error instanceof GithubError
+    && error.status === 409
+    && /git repository is empty/i.test(error.githubMessage);
 }
 
 export async function githubApi<T>(
@@ -94,11 +106,11 @@ export async function githubApi<T>(
   try { data = text ? JSON.parse(text) : null; } catch { data = null; }
   if (!response.ok) {
     const message = (data as { message?: string } | null)?.message ?? `GitHub error ${response.status}`;
-    if (response.status === 401) throw new GithubError(401, 'Token GitHub tidak valid atau sudah dicabut.');
-    if (response.status === 403) throw new GithubError(403, `GitHub menolak akses: ${message}. Periksa izin token (Contents: Read and write).`);
-    if (response.status === 404) throw new GithubError(404, 'Repo atau branch GitHub tidak ditemukan, atau token tidak punya akses ke sana.');
-    if (response.status === 409 || response.status === 422) throw new GithubError(response.status, `Konflik GitHub: ${message}`);
-    throw new GithubError(response.status, message);
+    if (response.status === 401) throw new GithubError(401, 'Token GitHub tidak valid atau sudah dicabut.', message);
+    if (response.status === 403) throw new GithubError(403, `GitHub menolak akses: ${message}. Periksa izin token (Contents: Read and write).`, message);
+    if (response.status === 404) throw new GithubError(404, 'Repo atau branch GitHub tidak ditemukan, atau token tidak punya akses ke sana.', message);
+    if (response.status === 409 || response.status === 422) throw new GithubError(response.status, `Konflik GitHub: ${message}`, message);
+    throw new GithubError(response.status, message, message);
   }
   return data as T;
 }
@@ -106,22 +118,66 @@ export async function githubApi<T>(
 interface RefResponse { object: { sha: string } }
 interface CommitResponse { sha: string; tree: { sha: string }; html_url?: string }
 interface TreeResponse { sha: string; tree: { path: string; type: string; sha: string }[]; truncated?: boolean }
+interface ContentsResponse {
+  commit: { sha: string; html_url?: string };
+  content?: { sha: string } | null;
+}
 
-/**
- * Push semua file project sebagai satu commit via Git Data API.
- * File berubah tertimpa, file yang hilang di project dihapus dari repo,
- * riwayat commit lama tetap tersimpan di GitHub.
- */
-export async function deployToGithub(input: {
+interface DeployInput {
   fetchFn: FetchFn; token: string; repoFullName: string; branch: string;
   files: ProjectFileInput[]; message: string; previousContentHash?: string | null;
-}): Promise<DeployResult> {
-  const { fetchFn, token, repoFullName, branch, files, message } = input;
-  const contentHash = projectContentHash(files);
-  if (input.previousContentHash && input.previousContentHash === contentHash) {
-    return { status: 'unchanged', commitSha: null, commitUrl: null, changedFiles: 0, contentHash };
+}
+
+const encodeRepoPath = (repoFullName: string): string =>
+  repoFullName.split('/').map(encodeURIComponent).join('/');
+const encodeContentPath = (path: string): string =>
+  path.split('/').map(encodeURIComponent).join('/');
+
+/**
+ * Inisialisasi repo kosong memakai Contents API, sesuai cara yang
+ * didokumentasikan GitHub untuk membuka Git Data API. File yang dipakai
+ * adalah file project asli (index.html bila ada), bukan file dummy, jadi
+ * commit pertama tetap berisi konten user.
+ */
+async function seedEmptyRepository(
+  input: DeployInput, repoPath: string,
+): Promise<{
+  file: ProjectFileInput; branch: string; commitSha: string; commitUrl: string | null;
+}> {
+  const sorted = [...input.files].sort((a, b) => a.path.localeCompare(b.path));
+  const file = sorted.find((item) => item.path === 'index.html') ?? sorted[0];
+  if (!file) throw new Error('Project belum punya file untuk di-push ke GitHub.');
+  if (!isSafeRepoPath(file.path)) {
+    throw new Error(`Path file tidak aman untuk GitHub: ${file.path}`);
   }
-  const repoPath = repoFullName.split('/').map(encodeURIComponent).join('/');
+  // Contents API hanya dapat menginisialisasi branch default repo kosong.
+  // Bila branch tujuan berbeda, deploy berikutnya membuat ref tujuan dari
+  // commit lengkap tanpa parent setelah repo tidak lagi kosong.
+  const repo = await githubApi<{ default_branch?: string }>(
+    input.fetchFn, input.token, 'GET', `/repos/${repoPath}`,
+  );
+  const branch = repo.default_branch || input.branch;
+  const result = await githubApi<ContentsResponse>(
+    input.fetchFn, input.token, 'PUT',
+    `/repos/${repoPath}/contents/${encodeContentPath(file.path)}`,
+    {
+      message: input.message,
+      content: Buffer.from(file.content, 'utf8').toString('base64'),
+      branch,
+    },
+  );
+  return {
+    file,
+    branch,
+    commitSha: result.commit.sha,
+    commitUrl: result.commit.html_url
+      ?? `https://github.com/${input.repoFullName}/commit/${result.commit.sha}`,
+  };
+}
+
+async function deployOnce(input: DeployInput, contentHash: string): Promise<DeployResult> {
+  const { fetchFn, token, repoFullName, branch, files, message } = input;
+  const repoPath = encodeRepoPath(repoFullName);
   let parentSha: string | null = null;
   let baseTreeSha: string | null = null;
   let remotePaths: string[] = [];
@@ -136,8 +192,13 @@ export async function deployToGithub(input: {
       `/repos/${repoPath}/git/trees/${baseTreeSha}?recursive=1`);
     remotePaths = tree.tree.filter((e) => e.type === 'blob').map((e) => e.path);
   } catch (error) {
-    // Repo kosong / branch belum ada: commit pertama dibuat tanpa parent.
-    if (!(error instanceof GithubError && (error.status === 404 || error.status === 409))) throw error;
+    // Branch belum ada di repo yang sudah berisi: commit orphan lalu buat
+    // ref baru. Repo kosong (409) dilempar ke pemanggil untuk diinisialisasi
+    // lewat Contents API, karena blob/tree/commit Git Data API juga 409.
+    if (!(error instanceof GithubError && error.status === 404)) throw error;
+    parentSha = null;
+    baseTreeSha = null;
+    remotePaths = [];
   }
   const { upserts, deletes } = planTreeChanges(files, remotePaths);
   const treeEntries: { path: string; mode: string; type: string; sha: string | null }[] = [];
@@ -167,4 +228,39 @@ export async function deployToGithub(input: {
     commitUrl: newCommit.html_url ?? `https://github.com/${repoFullName}/commit/${newCommit.sha}`,
     changedFiles: upserts.length + deletes.length, contentHash,
   };
+}
+
+/**
+ * Push semua file project sebagai satu commit via Git Data API.
+ * File berubah tertimpa, file yang hilang di project dihapus dari repo,
+ * riwayat commit lama tetap tersimpan di GitHub.
+ *
+ * Repo kosong: GitHub mengembalikan 409 "Git Repository is empty" untuk
+ * Git Data API. Deploy menginisialisasinya sekali lewat Contents API
+ * memakai file project asli, lalu mengulang deploy lengkap sehingga tree
+ * akhir persis isi project dan branch tujuan terbuat.
+ */
+export async function deployToGithub(input: DeployInput): Promise<DeployResult> {
+  if (input.files.length === 0) {
+    throw new Error('Project belum punya file untuk di-push ke GitHub.');
+  }
+  // Validasi path sebelum panggilan jaringan apa pun, termasuk seed repo kosong.
+  planTreeChanges(input.files, []);
+  const contentHash = projectContentHash(input.files);
+  if (input.previousContentHash && input.previousContentHash === contentHash) {
+    return { status: 'unchanged', commitSha: null, commitUrl: null, changedFiles: 0, contentHash };
+  }
+  try {
+    return await deployOnce(input, contentHash);
+  } catch (error) {
+    if (!isEmptyRepositoryError(error)) throw error;
+    const seed = await seedEmptyRepository(input, encodeRepoPath(input.repoFullName));
+    if (input.files.length === 1 && seed.branch === input.branch) {
+      return {
+        status: 'committed', commitSha: seed.commitSha, commitUrl: seed.commitUrl,
+        changedFiles: 1, contentHash,
+      };
+    }
+    return deployOnce(input, contentHash);
+  }
 }

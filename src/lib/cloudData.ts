@@ -2,6 +2,7 @@ import type {
   ActivityEvent, Checkpoint, CodingTask, FileVersion, McpTokenRecord, Project,
 } from './types';
 import { cloudIdOf, isUuid } from './sync';
+import { checkpointProjectName, isPreDeleteCheckpoint } from './checkpoint';
 
 /**
  * Pemetaan + penggabungan data menu cloud (tasks, checkpoints, activities,
@@ -37,10 +38,11 @@ export interface CloudTaskRow {
   created_at: string; updated_at: string;
 }
 export interface CloudCheckpointRow {
-  id: string; project_id: string; task_id: string | null; title: string;
+  id: string; project_id: string | null; task_id: string | null; title: string;
   instruction: string; snapshot: Checkpoint['snapshot'] | null;
   completed_work: string; pending_work: string; known_errors: string;
   resume_instructions: string; created_at: string;
+  project_name?: string | null; kind?: Checkpoint['kind'] | null;
 }
 export interface CloudActivityRow {
   id: string; project_id: string | null; kind: string; title: string;
@@ -77,17 +79,27 @@ export function mergeCloudCheckpoints(
   local: Checkpoint[], rows: CloudCheckpointRow[], projects: Project[],
 ): Checkpoint[] {
   const map = projectIdMap(projects);
-  const cloud = rows.map((r): Checkpoint => ({
-    id: r.id,
-    projectId: localProjectId(map, r.project_id) ?? r.project_id,
-    taskId: r.task_id, title: r.title, instruction: r.instruction ?? '',
-    snapshot: Array.isArray(r.snapshot) ? r.snapshot : [],
-    completedWork: r.completed_work ?? '', pendingWork: r.pending_work ?? '',
-    knownErrors: r.known_errors ?? '', resumeInstructions: r.resume_instructions ?? '',
-    createdAt: ts(r.created_at),
-  }));
+  const cloud = rows.map((r): Checkpoint => {
+    const kind = r.kind ?? (isPreDeleteCheckpoint({ title: r.title }) ? 'pre-delete' : 'manual');
+    return {
+      id: r.id,
+      cloudId: r.id,
+      kind,
+      projectName: r.project_name
+        ?? (kind === 'pre-delete' ? checkpointProjectName({ title: r.title }) : undefined),
+      projectId: r.project_id ? (localProjectId(map, r.project_id) ?? r.project_id) : null,
+      taskId: r.task_id, title: r.title, instruction: r.instruction ?? '',
+      snapshot: Array.isArray(r.snapshot) ? r.snapshot : [],
+      completedWork: r.completed_work ?? '', pendingWork: r.pending_work ?? '',
+      knownErrors: r.known_errors ?? '', resumeInstructions: r.resume_instructions ?? '',
+      createdAt: ts(r.created_at),
+    };
+  });
   const cloudIds = new Set(cloud.map((c) => c.id));
-  const localOnly = local.filter((c) => !cloudIds.has(c.id) && !isUuid(c.id));
+  const localOnly = local.filter((c) =>
+    !cloudIds.has(c.id)
+    && !(c.cloudId && cloudIds.has(c.cloudId))
+    && !isUuid(c.id));
   return [...cloud, ...localOnly].sort((a, b) => b.createdAt - a.createdAt);
 }
 

@@ -41,9 +41,13 @@ import {
   type ClaimTrialResponse, type PlanStatus,
 } from './lib/plan';
 import { deviceFingerprintHash } from './lib/device';
+import {
+  isPreDeleteCheckpoint, makePreDeleteCheckpoint, restoredProjectFromCheckpoint,
+} from './lib/checkpoint';
 import { mcpEndpointFor } from './lib/mcp';
 import {
-  filesSignature, githubApiCall, type GithubConnectionStatus,
+  filesSignature, githubApiCall, githubProjectOptions,
+  resolveGithubSelectedProject, type GithubConnectionStatus,
   type GithubDeployOutcome, type GithubLinkStatus, type GithubRepo,
 } from './lib/github';
 
@@ -119,6 +123,8 @@ export default function App() {
   const [ghBranch, setGhBranch] = useState('main');
   const [ghBusy, setGhBusy] = useState(false);
   const [ghMessage, setGhMessage] = useState<string | null>(null);
+  // Target panel GitHub; null berarti ikuti project aktif Workspace.
+  const [ghProjectId, setGhProjectId] = useState<string | null>(null);
   const ghAutoAttemptRef = useRef<Map<string, string>>(new Map());
   const [syncing, setSyncing] = useState(false);
   const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
@@ -128,6 +134,7 @@ export default function App() {
   const [authMessage, setAuthMessage] = useState('');
   const [googleBusy, setGoogleBusy] = useState(false);
   const [legalPage, setLegalPage] = useState<'privacy' | 'terms' | null>(null);
+  const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null);
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
   const [selectedFolder, setSelectedFolder] = useState('');
   const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
@@ -206,6 +213,9 @@ export default function App() {
   const knownFoldersRef = useRef<Set<string>>(new Set());
   // Path yang dihapus/diganti nama lokal dan belum terhapus di cloud.
   const pendingRemovedRef = useRef<Map<string, Set<string>>>(new Map());
+  // Cloud project yang sedang dihapus: sinkronisasi basi tidak boleh
+  // menghidupkan/mengunggah ulang project ini.
+  const deletingCloudIdsRef = useRef<Set<string>>(new Set());
 
   const project = useMemo(
     () => state.projects.find((p) => p.id === state.activeProjectId) ?? state.projects[0] ?? null,
@@ -368,11 +378,19 @@ export default function App() {
       if (projectsRes.error) throw new Error(projectsRes.error.message);
       if (filesRes.error) throw new Error(filesRes.error.message);
       const local = stateRef.current.projects;
-      const { projects: merged, toUpload } = mergeCloudProjects(
+      const mergeResult = mergeCloudProjects(
         local,
         (projectsRes.data ?? []) as CloudProjectRow[],
         (filesRes.data ?? []) as CloudFileRow[],
       );
+      const merged = mergeResult.projects.filter((item) => {
+        const cloudId = cloudIdOf(item);
+        return !cloudId || !deletingCloudIdsRef.current.has(cloudId);
+      });
+      const toUpload = mergeResult.toUpload.filter((item) => {
+        const cloudId = cloudIdOf(item);
+        return !cloudId || !deletingCloudIdsRef.current.has(cloudId);
+      });
       const uploadIds = new Set(toUpload.map((p) => p.id));
       // Yang sudah sama dengan cloud tidak perlu didorong lagi.
       merged.forEach((p) => {
@@ -669,6 +687,12 @@ export default function App() {
 
   useEffect(() => { void refreshGithub(); }, [refreshGithub]);
 
+  // Setiap masuk halaman GitHub, target kembali ke project aktif Workspace.
+  // Pilihan lain hanya berlaku selama user berada di halaman ini.
+  useEffect(() => {
+    if (page === 'github') setGhProjectId(null);
+  }, [page]);
+
   async function ghRun(work: () => Promise<string>) {
     setGhBusy(true); setGhMessage(null);
     try {
@@ -683,6 +707,47 @@ export default function App() {
     } finally { setGhBusy(false); }
   }
 
+  function chooseGithubProject(projectId: string) {
+    setGhProjectId(projectId);
+    setGhMessage(null);
+    // Repo tujuan dipilih ulang untuk project ini agar tidak salah push
+    // ke repo yang sebelumnya disiapkan untuk project lain.
+    const firstRepo = ghRepos[0];
+    setGhRepoChoice(firstRepo?.fullName ?? '');
+    setGhBranch(firstRepo?.defaultBranch || 'main');
+  }
+
+  /**
+   * Sinkronkan project target lewat jalur merge cloud yang sama dengan
+   * sinkronisasi otomatis, lalu pastikan hasilnya benar-benar siap di-push.
+   * Kegagalan dilempar sebagai pesan jelas, bukan diam-diam.
+   */
+  async function syncGithubProject(target: Project): Promise<Project> {
+    if (!authUserId) {
+      throw new Error('Masuk dengan akun dulu agar project dapat disinkronkan.');
+    }
+    await syncFromCloud(authUserId);
+    const deadline = Date.now() + 15_000;
+    while ((syncBusyRef.current || syncQueuedRef.current) && Date.now() < deadline) {
+      await new Promise((resolve) => window.setTimeout(resolve, 100));
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 50));
+    const latest = stateRef.current.projects.find((item) => item.id === target.id);
+    if (!latest || !cloudIdOf(latest)) {
+      throw new Error(
+        `Project ${target.name} belum berhasil tersinkron ke cloud. `
+        + 'Periksa koneksi, lalu coba sinkronkan lagi.',
+      );
+    }
+    if (lastPushedRef.current.get(latest.id) !== projectSignature(latest)) {
+      throw new Error(
+        `Perubahan terbaru project ${latest.name} masih menunggu sinkronisasi. `
+        + 'Tunggu sebentar, lalu coba lagi.',
+      );
+    }
+    return latest;
+  }
+
   // Auto deploy sisi klien: perubahan project terhubung (edit lokal maupun
   // hasil sinkronisasi dari Claude) memicu commit, debounce 6 detik.
   // Server melewati commit bila isi tidak berubah.
@@ -691,7 +756,7 @@ export default function App() {
     const timers: number[] = [];
     for (const link of ghLinks) {
       if (!link.auto_deploy) continue;
-      const target = state.projects.find((item) => (item.cloudId ?? item.id) === link.project_id);
+      const target = state.projects.find((item) => cloudIdOf(item) === link.project_id);
       if (!target) continue;
       const signature = filesSignature(target.files);
       if (ghAutoAttemptRef.current.get(link.project_id) === signature) continue;
@@ -1433,7 +1498,8 @@ export default function App() {
   function saveCheckpoint() {
     if (!project || !checkpointForm.title.trim()) return;
     const checkpoint: Checkpoint = {
-      id: uid(), projectId: project.id, taskId: project.currentTaskId,
+      id: uid(), projectId: project.id, cloudId: null, kind: 'manual',
+      projectName: project.name, taskId: project.currentTaskId,
       title: checkpointForm.title.trim(),
       instruction: state.tasks.find((t) => t.id === project.currentTaskId)?.instruction ?? '',
       snapshot: project.files.map((f) => ({ path: f.path, content: buffers[f.path] ?? f.content, revision: f.revision })),
@@ -1454,6 +1520,37 @@ export default function App() {
   }
 
   function restoreCheckpoint(checkpoint: Checkpoint) {
+    const owner = checkpoint.projectId
+      ? state.projects.find((p) => p.id === checkpoint.projectId)
+      : null;
+    const asNewProject = isPreDeleteCheckpoint(checkpoint) || !owner;
+    if (asNewProject) {
+      if (!guardProjectLimit()) return;
+      if (!window.confirm(
+        `Pulihkan "${checkpoint.title}" menjadi project baru? `
+        + 'Project lain tidak akan ditimpa.',
+      )) return;
+      const restored = restoredProjectFromCheckpoint(checkpoint);
+      update((s) => ({
+        ...s,
+        projects: [restored, ...s.projects],
+        activeProjectId: restored.id,
+      }));
+      setBuffers({});
+      setOpenTabs(restored.files.slice(0, 5).map((f) => f.path));
+      setActivePath(
+        restored.files.find((f) => f.path === 'index.html')?.path
+        ?? restored.files[0]?.path ?? 'index.html',
+      );
+      log('success', `Checkpoint dipulihkan menjadi project baru: ${restored.name}`);
+      addActivity({
+        projectId: restored.id, kind: 'checkpoint_restored',
+        title: `Project dipulihkan: ${restored.name}`,
+        detail: checkpoint.title, status: 'ok',
+      });
+      setPage('workspace');
+      return;
+    }
     if (!window.confirm(`Pulihkan project ke checkpoint "${checkpoint.title}"? File saat ini diganti snapshot checkpoint.`)) return;
     update((s) => ({
       ...s,
@@ -1469,6 +1566,138 @@ export default function App() {
     setActivePath(checkpoint.snapshot.find((f) => f.path === 'index.html')?.path ?? checkpoint.snapshot[0]?.path ?? 'index.html');
     log('success', `Checkpoint dipulihkan: ${checkpoint.title}`);
     setPage('workspace');
+  }
+
+  /**
+   * Hapus project dengan snapshot otomatis terlebih dahulu.
+   * Login: snapshot wajib berhasil masuk database cloud (project_id null,
+   * migration 0005) sebelum project dihapus. Tanpa akun: snapshot lokal.
+   * Snapshot gagal = project tidak dihapus.
+   */
+  async function deleteProjectWithCheckpoint(target: Project) {
+    if (deletingProjectId) return;
+    const cloudId = cloudIdOf(target);
+    const cloudNote = authUserId
+      ? 'Snapshot otomatis seluruh file akan disimpan dulu di database dan '
+        + 'dapat dipulihkan menjadi project baru dari halaman Checkpoints.'
+      : cloudId
+        ? 'Snapshot otomatis seluruh file akan disimpan lokal. Kamu sedang '
+          + 'tanpa akun, jadi salinan cloud project ini belum ikut terhapus.'
+        : 'Snapshot otomatis seluruh file akan disimpan lokal dan dapat '
+          + 'dipulihkan menjadi project baru dari halaman Checkpoints.';
+    if (!window.confirm(`Hapus project "${target.name}"?\n\n${cloudNote}`)) return;
+
+    setDeletingProjectId(target.id);
+    let snapshotSaved = false;
+    try {
+      const checkpoint = makePreDeleteCheckpoint(target, {
+        bufferContents: project?.id === target.id ? buffers : undefined,
+      });
+
+      if (authUserId) {
+        if (!supabase) throw new Error('Koneksi database belum tersedia.');
+        const { data, error } = await supabase.from('task_checkpoints').insert({
+          project_id: null,
+          task_id: null,
+          owner_id: authUserId,
+          project_name: checkpoint.projectName,
+          kind: 'pre-delete',
+          title: checkpoint.title,
+          instruction: checkpoint.instruction,
+          snapshot: checkpoint.snapshot,
+          completed_work: checkpoint.completedWork,
+          pending_work: checkpoint.pendingWork,
+          known_errors: checkpoint.knownErrors,
+          resume_instructions: checkpoint.resumeInstructions,
+        }).select('id,created_at').single();
+        if (error || !data) {
+          throw new Error(
+            `Snapshot otomatis gagal disimpan ke database: ${error?.message ?? 'tidak ada respons'}. `
+            + 'Project tidak dihapus. Bila migration 0005_pre_delete_checkpoints.sql '
+            + 'belum dijalankan di Supabase, jalankan dulu lalu coba lagi.',
+          );
+        }
+        checkpoint.cloudId = (data as { id: string }).id;
+        const createdAt = Date.parse((data as { created_at: string }).created_at);
+        if (!Number.isNaN(createdAt)) checkpoint.createdAt = createdAt;
+
+        if (cloudId) {
+          // Checkpoint manual lama ikut dipertahankan sebagai snapshot mandiri.
+          const { error: detachError } = await supabase.from('task_checkpoints')
+            .update({ project_id: null, project_name: target.name })
+            .eq('project_id', cloudId).eq('owner_id', authUserId);
+          if (detachError) {
+            throw new Error(
+              `Checkpoint lama gagal diamankan: ${detachError.message}. Project tidak dihapus.`,
+            );
+          }
+        }
+      }
+      snapshotSaved = true;
+
+      const remaining = stateRef.current.projects.filter((p) => p.id !== target.id);
+      const nextActive = stateRef.current.activeProjectId === target.id
+        ? (remaining[0]?.id ?? null)
+        : stateRef.current.activeProjectId;
+      if (cloudId && authUserId) deletingCloudIdsRef.current.add(cloudId);
+      update((s) => ({
+        ...s,
+        projects: s.projects.filter((p) => p.id !== target.id),
+        tasks: s.tasks.filter((t) => t.projectId !== target.id),
+        checkpoints: [
+          checkpoint,
+          ...s.checkpoints.map((c) => (c.projectId === target.id
+            ? { ...c, projectId: null, projectName: c.projectName ?? target.name }
+            : c)),
+        ],
+        versions: s.versions.filter((v) => v.projectId !== target.id),
+        activeProjectId: nextActive,
+      }));
+      lastPushedRef.current.delete(target.id);
+      pendingRemovedRef.current.delete(target.id);
+      if (project?.id === target.id) {
+        const nextProject = remaining[0] ?? null;
+        setBuffers({});
+        setOpenTabs(nextProject?.files.slice(0, 5).map((f) => f.path) ?? []);
+        setActivePath(
+          nextProject?.files.find((f) => f.path === 'index.html')?.path
+          ?? nextProject?.files[0]?.path ?? 'index.html',
+        );
+      }
+
+      if (cloudId && authUserId && supabase) {
+        const { error } = await supabase.from('projects').delete()
+          .eq('id', cloudId).eq('owner_id', authUserId);
+        if (error) {
+          // Kembalikan project lokal; snapshot tetap tersimpan. Sinkronisasi
+          // penghapusan terjadwal juga dibatalkan oleh perubahan state ini.
+          deletingCloudIdsRef.current.delete(cloudId);
+          update((s) => (s.projects.some((p) => p.id === target.id) ? s : {
+            ...s,
+            projects: [target, ...s.projects],
+            activeProjectId: target.id,
+          }));
+          throw new Error(
+            `Snapshot tersimpan, tetapi project cloud gagal dihapus: ${error.message}. `
+            + 'Project dikembalikan agar tidak hilang setengah jalan.',
+          );
+        }
+      }
+
+      log('success', `Snapshot otomatis tersimpan: ${checkpoint.title}`);
+      log('success', `Project dihapus: ${target.name}`);
+      addActivity({
+        projectId: null, kind: 'project_deleted',
+        title: `Project dihapus: ${target.name}`,
+        detail: `Snapshot: ${checkpoint.title}`, status: 'ok',
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      log('error', message);
+      window.alert(snapshotSaved ? message : `${message}\n\nProject tidak dihapus.`);
+    } finally {
+      setDeletingProjectId(null);
+    }
   }
 
   // ---- MCP token ----
@@ -1764,17 +1993,11 @@ export default function App() {
                   downloadBlob(await exportProjectZip(p), `${p.name.replace(/\s+/g, '-')}.zip`);
                   log('success', `Export ZIP: ${p.name}`);
                 }}><Download size={16} /></button>
-                <button className="icon-btn !text-err" title="Hapus" onClick={() => {
-                  if (!window.confirm(`Hapus project "${p.name}" beserta file, task, dan checkpoint-nya?`)) return;
-                  update((s) => ({
-                    ...s,
-                    projects: s.projects.filter((x) => x.id !== p.id),
-                    tasks: s.tasks.filter((t) => t.projectId !== p.id),
-                    checkpoints: s.checkpoints.filter((c) => c.projectId !== p.id),
-                    versions: s.versions.filter((v) => v.projectId !== p.id),
-                    activeProjectId: s.activeProjectId === p.id ? null : s.activeProjectId,
-                  }));
-                }}><Trash2 size={16} /></button>
+                <button className="icon-btn !text-err" title="Hapus (snapshot otomatis dulu)"
+                  disabled={deletingProjectId === p.id}
+                  onClick={() => void deleteProjectWithCheckpoint(p)}>
+                  <Trash2 size={16} />
+                </button>
               </div>
             </article>
           ))}
@@ -2362,29 +2585,57 @@ export default function App() {
         <section className="glass p-5">
           <h3 className="mb-3 font-extrabold">Checkpoint Tersimpan</h3>
           {state.checkpoints.length === 0 && <p className="text-sub">Belum ada checkpoint.</p>}
-          {state.checkpoints.map((c) => (
-            <article key={c.id} className="glass-soft mb-3 p-4">
+          {state.checkpoints.map((c) => {
+            const preDelete = isPreDeleteCheckpoint(c);
+            const ownerExists = Boolean(
+              c.projectId && state.projects.some((p) => p.id === c.projectId),
+            );
+            const restoreAsNew = preDelete || !ownerExists;
+            return (
+            <article key={c.id} className="glass-soft mb-3 p-4"
+              data-testid={preDelete ? 'pre-delete-checkpoint' : undefined}>
               <div className="flex flex-wrap items-center gap-2">
                 <b>{c.title}</b>
+                {preDelete && (
+                  <span className="chip bg-warn/20 text-[#9a6a14]">
+                    Otomatis sebelum hapus
+                  </span>
+                )}
                 <span className="chip bg-peach text-ink">{c.snapshot.length} file</span>
+                <span className={`chip ${c.cloudId ? 'bg-ok/15 text-ok' : 'bg-white/60 text-sub'}`}>
+                  {c.cloudId ? 'Database cloud' : 'Lokal'}
+                </span>
+                {c.projectName && (
+                  <span className="chip bg-white/60 text-sub">{c.projectName}</span>
+                )}
                 <span className="text-xs text-sub">{fmtTime(c.createdAt)}</span>
-                <div className="ml-auto flex gap-2">
-                  <button className="btn-ghost !px-3 !py-2 text-sm" onClick={() => {
-                    const current = project?.files.find((f) => f.path === 'index.html');
-                    const snap = c.snapshot.find((f) => f.path === 'index.html');
-                    if (current && snap) {
-                      setDiffTarget({ path: 'index.html', before: snap.content, after: buffers['index.html'] ?? current.content, label: `Checkpoint vs sekarang` });
-                    } else window.alert('index.html tidak ada di checkpoint/project aktif.');
-                  }}><GitCompareArrows size={14} /> Diff</button>
+                <div className="ml-auto flex flex-wrap gap-2">
+                  {!restoreAsNew && (
+                    <button className="btn-ghost !px-3 !py-2 text-sm" onClick={() => {
+                      const current = project?.files.find((f) => f.path === 'index.html');
+                      const snap = c.snapshot.find((f) => f.path === 'index.html');
+                      if (current && snap) {
+                        setDiffTarget({ path: 'index.html', before: snap.content, after: buffers['index.html'] ?? current.content, label: `Checkpoint vs sekarang` });
+                      } else window.alert('index.html tidak ada di checkpoint/project aktif.');
+                    }}><GitCompareArrows size={14} /> Diff</button>
+                  )}
                   <button className="btn-primary !px-3 !py-2 text-sm" onClick={() => restoreCheckpoint(c)}>
-                    <RotateCcw size={14} /> Restore
+                    <RotateCcw size={14} />
+                    {restoreAsNew ? 'Pulihkan Jadi Project Baru' : 'Restore'}
                   </button>
                 </div>
               </div>
+              {preDelete && (
+                <p className="mt-2 text-sm text-sub">
+                  Snapshot seluruh file sebelum project dihapus. Pulihkan untuk
+                  membuat project baru tanpa menimpa project lain.
+                </p>
+              )}
               {c.pendingWork && <p className="mt-2 text-sm"><b>Tersisa:</b> {c.pendingWork}</p>}
               {c.resumeInstructions && <p className="mt-1 text-sm text-sub"><b>Resume:</b> {c.resumeInstructions}</p>}
             </article>
-          ))}
+            );
+          })}
         </section>
       </div>
     );
@@ -2524,20 +2775,165 @@ export default function App() {
   }
 
   function renderGithubPanel() {
-    const activeCloudId = project ? (project.cloudId ?? project.id) : null;
-    const link = ghLinks.find((item) => item.project_id === activeCloudId) ?? null;
+    const selectedProject = resolveGithubSelectedProject(
+      state.projects, ghProjectId, state.activeProjectId,
+    );
+    const projectOptions = githubProjectOptions(state.projects, ghLinks);
+    const selectedOption = projectOptions.find(
+      (option) => option.project.id === selectedProject?.id,
+    ) ?? null;
+    const selectedCloudId = selectedOption?.cloudId ?? null;
+    const link = selectedOption?.link ?? null;
+    const selectedSyncPending = Boolean(
+      authUserId && selectedProject && selectedCloudId && hasSyncedOnceRef.current
+      && lastPushedRef.current.get(selectedProject.id) !== projectSignature(selectedProject),
+    );
+    const selectedDirty = Boolean(
+      selectedProject && project && selectedProject.id === project.id && dirtyPaths.size > 0,
+    );
+    const repoStatusLabel = (option: (typeof projectOptions)[number]) => {
+      if (option.link) {
+        return `Terhubung · ${option.link.repo_full_name} (${option.link.branch})`;
+      }
+      if (!option.synced) return 'Belum tersinkron cloud';
+      if (!authEmail) return 'Masuk untuk melihat status repo';
+      if (!ghConnection) return 'GitHub belum terhubung';
+      return 'Belum terhubung ke repo';
+    };
     return (
       <section className="glass space-y-3 p-5 lg:col-span-2">
-        <h3 className="flex items-center gap-2 text-lg font-extrabold">
+        <h3 className="flex flex-wrap items-center gap-2 text-lg font-extrabold">
           <Github size={20} /> GitHub Auto Deploy
           <span className={`chip ${ghConnection ? 'bg-ok/15 text-ok' : 'bg-warn/20 text-[#9a6a14]'}`}>
             {ghConnection ? `Terhubung · ${ghConnection.github_login}` : 'Belum terhubung'}
           </span>
         </h3>
         <p className="text-sm text-sub">
-          Setiap perubahan project terhubung otomatis menjadi commit di repo GitHub kamu.
-          Bila repo itu terhubung ke Vercel, websitemu redeploy sendiri.
+          Pilih project yang mau di-push. Setiap perubahan project terhubung otomatis
+          menjadi commit di repo GitHub kamu. Bila repo itu terhubung ke Vercel,
+          websitemu redeploy sendiri.
         </p>
+
+        <div className="space-y-2" data-testid="github-project-picker">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p id="github-project-picker-label" className="text-sm font-extrabold">
+              Pilih project yang mau di-push
+            </p>
+            <span className="chip bg-white/60 text-sub">
+              {projectOptions.length} project
+            </span>
+          </div>
+          {projectOptions.length === 0 ? (
+            <p className="rounded-2xl bg-peach p-3 text-sm font-bold">
+              Belum ada project. Buat project dulu di My Projects, lalu kembali ke sini.
+            </p>
+          ) : (
+            <div
+              className="grid max-h-80 gap-2 overflow-y-auto pr-1 sm:grid-cols-2"
+              role="group" aria-labelledby="github-project-picker-label">
+              {projectOptions.map((option) => {
+                const selected = option.project.id === selectedProject?.id;
+                const isActive = option.project.id === state.activeProjectId;
+                return (
+                  <button
+                    key={option.project.id}
+                    type="button"
+                    data-testid="github-project-option"
+                    data-project-id={option.project.id}
+                    data-project-name={option.project.name}
+                    aria-pressed={selected}
+                    disabled={ghBusy}
+                    onClick={() => chooseGithubProject(option.project.id)}
+                    className={`min-w-0 rounded-2xl border p-3 text-left transition ${
+                      selected
+                        ? 'border-magenta bg-magenta/15 shadow-soft'
+                        : 'border-line/50 bg-white/50 hover:bg-white/70'
+                    }`}>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <FolderGit2 size={17} className="shrink-0 text-accent" />
+                      <span className="min-w-0 flex-1 truncate font-extrabold">
+                        {option.project.name}
+                      </span>
+                      {isActive && (
+                        <span className="chip shrink-0 bg-violet/15 text-violet">Aktif</span>
+                      )}
+                      {selected && <Check size={16} className="shrink-0 text-magenta" />}
+                    </span>
+                    <span className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-sub">
+                      <span className="chip bg-white/60 text-sub">
+                        {option.fileCount} file
+                      </span>
+                      <span className={`chip ${option.synced ? 'bg-ok/15 text-ok' : 'bg-warn/20 text-[#9a6a14]'}`}>
+                        {option.synced ? 'Cloud' : 'Lokal'}
+                      </span>
+                      <span className="min-w-0 break-words font-bold">
+                        {repoStatusLabel(option)}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {selectedProject && (
+            <p className="text-sm text-sub" data-testid="github-selected-project">
+              Project terpilih: <b className="text-ink">{selectedProject.name}</b>
+              {' '}· {selectedProject.files.length} file
+              {link ? (
+                <> · Repo <a className="font-bold text-magenta underline" target="_blank" rel="noreferrer"
+                  href={`https://github.com/${link.repo_full_name}`}>{link.repo_full_name}</a>
+                  {' '}({link.branch})</>
+              ) : selectedCloudId
+                ? ' · belum terhubung ke repo'
+                : ' · belum tersinkron cloud'}
+            </p>
+          )}
+        </div>
+
+        {selectedProject && (!selectedCloudId || selectedSyncPending || selectedDirty) && (
+          <div className="space-y-2 rounded-2xl bg-peach p-3 text-sm">
+            <p className="font-bold">
+              {!selectedCloudId
+                ? `Project ${selectedProject.name} masih lokal dan belum tersinkron ke cloud. `
+                  + 'Sinkronkan dulu agar file terbaru dapat di-push ke GitHub.'
+                : selectedDirty
+                  ? `Ada perubahan editor project ${selectedProject.name} yang belum tersimpan. `
+                    + 'Simpan dan sinkronkan dulu agar yang ter-push adalah versi terbaru.'
+                  : `Perubahan terbaru project ${selectedProject.name} masih menunggu `
+                    + 'sinkronisasi cloud. Sinkronkan dulu agar yang ter-push adalah versi terbaru.'}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                className="btn-primary !py-2 text-sm"
+                disabled={ghBusy || syncing || !authUserId}
+                onClick={() => void ghRun(async () => {
+                  if (selectedDirty) {
+                    saveAll();
+                    await new Promise((resolve) => window.setTimeout(resolve, 50));
+                  }
+                  const latest = stateRef.current.projects.find(
+                    (item) => item.id === selectedProject.id,
+                  ) ?? selectedProject;
+                  const synced = await syncGithubProject(latest);
+                  return `Project ${synced.name} tersinkron dan siap di-push ke GitHub.`;
+                })}>
+                <RefreshCw size={15} /> {selectedDirty ? 'Simpan & Sinkronkan' : 'Sinkronkan Sekarang'}
+              </button>
+              <button
+                className="btn-ghost !py-2 text-sm"
+                disabled={ghBusy}
+                onClick={() => openProject(selectedProject.id)}>
+                <Code2 size={15} /> Buka Project
+              </button>
+            </div>
+            {!authUserId && (
+              <p className="text-sub">
+                Masuk dengan akun dulu untuk menyinkronkan project ini ke cloud.
+              </p>
+            )}
+          </div>
+        )}
+
         {!authEmail && (
           <p className="rounded-2xl bg-peach p-3 text-sm font-bold">
             Masuk dengan akun dulu untuk memakai GitHub Auto Deploy.
@@ -2568,16 +2964,8 @@ export default function App() {
             </div>
           </div>
         )}
-        {authEmail && ghConnection && (
+        {authEmail && ghConnection && selectedProject && selectedCloudId && (
           <div className="space-y-3">
-            <p className="text-sm text-sub">
-              Project aktif: <b className="text-ink">{project?.name ?? '—'}</b>
-              {link ? (
-                <> · Repo <a className="font-bold text-magenta underline" target="_blank" rel="noreferrer"
-                  href={`https://github.com/${link.repo_full_name}`}>{link.repo_full_name}</a>
-                  {' '}({link.branch})</>
-              ) : ' · belum terhubung ke repo'}
-            </p>
             {link && (
               <div className="glass-soft space-y-1 p-3 text-sm">
                 <p>Status: <b>{link.last_status === 'error' ? 'Error' : link.last_status === 'unchanged' ? 'Tidak ada perubahan' : link.last_commit_sha ? 'Ter-commit' : 'Menunggu deploy pertama'}</b>
@@ -2591,26 +2979,29 @@ export default function App() {
                 {link.last_error && <p className="font-bold text-err">{link.last_error}</p>}
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <label className="flex items-center gap-2 text-sm font-bold">
-                    <input type="checkbox" checked={link.auto_deploy}
+                    <input type="checkbox" checked={link.auto_deploy} disabled={ghBusy}
                       onChange={(e) => void ghRun(async () => {
                         await ghCall('setAuto', { projectId: link.project_id, autoDeploy: e.target.checked });
-                        return e.target.checked ? 'Auto deploy diaktifkan.' : 'Auto deploy dimatikan.';
+                        return e.target.checked
+                          ? `Auto deploy project ${selectedProject.name} diaktifkan.`
+                          : `Auto deploy project ${selectedProject.name} dimatikan.`;
                       })} /> Auto deploy
                   </label>
-                  <button className="btn-primary !py-2 text-sm" disabled={ghBusy}
+                  <button className="btn-primary !py-2 text-sm"
+                    disabled={ghBusy || selectedSyncPending || selectedDirty}
                     onClick={() => void ghRun(async () => {
                       const { deploy } = await ghCall<{ deploy: GithubDeployOutcome }>(
                         'deploy', { projectId: link.project_id });
                       return deploy.status === 'unchanged'
-                        ? 'Tidak ada perubahan untuk di-commit.'
-                        : `Commit ${deploy.commitSha?.slice(0, 7)} terkirim ke ${deploy.repoFullName}.`;
+                        ? `Project ${selectedProject.name} tidak ada perubahan untuk di-commit.`
+                        : `Project ${selectedProject.name}: commit ${deploy.commitSha?.slice(0, 7)} terkirim ke ${deploy.repoFullName}.`;
                     })}>
                     <Rocket size={15} /> Deploy Sekarang
                   </button>
                   <button className="btn-ghost !py-2 text-sm" disabled={ghBusy}
                     onClick={() => void ghRun(async () => {
                       await ghCall('unlink', { projectId: link.project_id });
-                      return 'Project dilepas dari repo GitHub.';
+                      return `Project ${selectedProject.name} dilepas dari repo GitHub.`;
                     })}>
                     <Unlink size={15} /> Lepas Repo
                   </button>
@@ -2634,8 +3025,11 @@ export default function App() {
                   </button>
                   <button className="btn-ghost" disabled={ghBusy}
                     onClick={() => {
-                      const name = window.prompt('Nama repo baru:', (project?.name ?? 'project')
-                        .toLowerCase().replace(/[^a-z0-9_.-]+/g, '-'));
+                      const name = window.prompt(
+                        `Nama repo baru untuk project ${selectedProject.name}:`,
+                        selectedProject.name
+                          .toLowerCase().replace(/[^a-z0-9_.-]+/g, '-'),
+                      );
                       if (!name?.trim()) return;
                       void ghRun(async () => {
                         const data = await ghCall<{ repo: GithubRepo }>(
@@ -2643,7 +3037,7 @@ export default function App() {
                         setGhRepos((prev) => [data.repo, ...prev]);
                         setGhRepoChoice(data.repo.fullName);
                         setGhBranch(data.repo.defaultBranch || 'main');
-                        return `Repo ${data.repo.fullName} dibuat (private).`;
+                        return `Repo ${data.repo.fullName} dibuat (private) untuk project ${selectedProject.name}.`;
                       });
                     }}>
                     <Plus size={15} /> Buat Repo Baru
@@ -2665,14 +3059,14 @@ export default function App() {
                     </select>
                     <input className="input w-36" value={ghBranch} placeholder="branch"
                       onChange={(e) => setGhBranch(e.target.value)} />
-                    <button className="btn-primary" disabled={ghBusy || !ghRepoChoice || !project}
+                    <button className="btn-primary"
+                      disabled={ghBusy || !ghRepoChoice || selectedSyncPending || selectedDirty}
                       onClick={() => void ghRun(async () => {
-                        if (!project) throw new Error('Pilih project dulu.');
                         const { deploy } = await ghCall<{ deploy: GithubDeployOutcome }>('link', {
-                          projectId: project.cloudId ?? project.id,
+                          projectId: selectedCloudId,
                           repoFullName: ghRepoChoice, branch: ghBranch || 'main', autoDeploy: true,
                         });
-                        return `Terhubung ke ${deploy.repoFullName}, commit pertama ${deploy.commitSha?.slice(0, 7) ?? ''} terkirim.`;
+                        return `Project ${selectedProject.name} terhubung ke ${deploy.repoFullName}, commit pertama ${deploy.commitSha?.slice(0, 7) ?? ''} terkirim.`;
                       })}>
                       <Rocket size={15} /> Hubungkan &amp; Deploy
                     </button>
@@ -2680,12 +3074,17 @@ export default function App() {
                 )}
               </div>
             )}
+          </div>
+        )}
+        {authEmail && ghConnection && (
+          <div>
             <button className="btn-ghost !py-2 text-sm" disabled={ghBusy}
               onClick={() => {
                 if (!window.confirm('Putuskan GitHub? Semua link repo project akan dilepas.')) return;
                 void ghRun(async () => {
                   await ghCall('disconnect');
                   setGhRepos([]);
+                  setGhRepoChoice('');
                   return 'GitHub diputuskan.';
                 });
               }}>

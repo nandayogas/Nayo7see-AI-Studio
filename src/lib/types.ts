@@ -51,7 +51,12 @@ export interface CodingTask {
 
 export interface Checkpoint {
   id: string;
-  projectId: string;
+  /** Null untuk snapshot project yang sudah dihapus. */
+  projectId: string | null;
+  /** Id baris cloud bila checkpoint juga tersimpan di database. */
+  cloudId?: string | null;
+  kind?: 'manual' | 'pre-delete';
+  projectName?: string;
   taskId: string | null;
   title: string;
   instruction: string;

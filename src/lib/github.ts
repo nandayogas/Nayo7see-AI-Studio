@@ -1,3 +1,6 @@
+import type { Project } from './types';
+import { cloudIdOf } from './sync';
+
 /** Klien GitHub Auto Deploy: semua panggilan lewat endpoint server
  *  /api/github dengan sesi login; token GitHub tidak pernah kembali. */
 
@@ -25,6 +28,51 @@ export interface GithubDeployOutcome {
   commitUrl: string | null;
   repoFullName: string;
   branch: string;
+}
+
+export interface GithubProjectOption {
+  project: Project;
+  cloudId: string | null;
+  link: GithubLinkStatus | null;
+  fileCount: number;
+  synced: boolean;
+}
+
+/**
+ * Semua project yang dapat dipilih sebagai target GitHub Auto Deploy.
+ * Link dicocokkan memakai cloudId, bukan id lokal, agar project lokal yang
+ * sudah tersinkron tetap menemukan repo tujuannya.
+ */
+export function githubProjectOptions(
+  projects: Project[], links: GithubLinkStatus[],
+): GithubProjectOption[] {
+  const linkByProjectId = new Map(links.map((link) => [link.project_id, link]));
+  return projects.map((project) => {
+    const cloudId = cloudIdOf(project);
+    return {
+      project,
+      cloudId,
+      link: cloudId ? (linkByProjectId.get(cloudId) ?? null) : null,
+      fileCount: project.files.length,
+      synced: cloudId !== null,
+    };
+  });
+}
+
+/**
+ * Project target panel GitHub. Pilihan eksplisit user menang; bila belum ada
+ * pilihan (atau project pilihan sudah dihapus), targetnya project aktif
+ * Workspace, lalu project pertama sebagai cadangan terakhir.
+ */
+export function resolveGithubSelectedProject(
+  projects: Project[],
+  selectedProjectId: string | null,
+  activeProjectId: string | null,
+): Project | null {
+  return projects.find((project) => project.id === selectedProjectId)
+    ?? projects.find((project) => project.id === activeProjectId)
+    ?? projects[0]
+    ?? null;
 }
 
 export async function githubApiCall<T>(

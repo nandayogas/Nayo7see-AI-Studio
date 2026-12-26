@@ -257,7 +257,8 @@ export function studioDataSignature(
       t.filesModified, t.completedSteps, t.pendingSteps, t.updatedAt,
     ]),
     byId(state.checkpoints).map((c) => [
-      c.id, c.projectId, c.title, c.instruction, c.snapshot,
+      c.id, c.cloudId ?? null, c.kind ?? null, c.projectName ?? null,
+      c.projectId, c.title, c.instruction, c.snapshot,
       c.completedWork, c.pendingWork, c.knownErrors, c.resumeInstructions,
     ]),
     byId(state.activities).map((a) => [

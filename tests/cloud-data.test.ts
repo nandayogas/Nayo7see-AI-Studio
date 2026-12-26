@@ -48,4 +48,28 @@ describe('merge data menu cloud', () => {
     expect(tokens[0].revokedAt).not.toBeNull();
     expect(tokens[0].lastUsedAt).not.toBeNull();
   });
+
+  it('checkpoint otomatis project terhapus tetap tampil dan tidak dobel', () => {
+    const cloudCheckpointId = '66666666-6666-4666-8666-666666666666';
+    const localCopy = {
+      id: 'checkpoint-lokal', cloudId: cloudCheckpointId, kind: 'pre-delete' as const,
+      projectName: 'Portofolio', projectId: null, taskId: null,
+      title: 'Otomatis sebelum hapus: Portofolio · 27 Des 2026, 03.00',
+      instruction: '', snapshot: [{ path: 'index.html', content: 'x', revision: 1 }],
+      completedWork: '', pendingWork: '', knownErrors: '', resumeInstructions: '',
+      createdAt: Date.parse(now),
+    };
+    const merged = mergeCloudCheckpoints([localCopy], [{
+      id: cloudCheckpointId, project_id: null, task_id: null,
+      project_name: 'Portofolio', kind: 'pre-delete',
+      title: localCopy.title, instruction: '', snapshot: localCopy.snapshot,
+      completed_work: '', pending_work: '', known_errors: '',
+      resume_instructions: '', created_at: now,
+    }], []);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({
+      id: cloudCheckpointId, cloudId: cloudCheckpointId, projectId: null,
+      kind: 'pre-delete', projectName: 'Portofolio',
+    });
+  });
 });
