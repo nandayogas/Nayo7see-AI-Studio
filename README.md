@@ -64,3 +64,7 @@ docs/                     panduan Supabase, Claude MCP, testing
 - Auth MCP memakai bearer token. Bila permukaan Claude yang kamu pakai hanya
   menerima OAuth untuk custom connector, endpoint ini belum menyediakan
   OAuth server — baca `docs/CLAUDE-MCP.md` sebelum mengklaim terhubung.
+
+## Lisensi
+
+© 2026 Nayo7See AI Studio. All rights reserved. Perangkat lunak ini proprietary; lihat file `LICENSE`.

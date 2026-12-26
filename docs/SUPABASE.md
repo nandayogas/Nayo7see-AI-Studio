@@ -11,18 +11,60 @@
 3. **Authentication → Providers**: aktifkan Email. Untuk pemakaian pribadi,
    matikan "Confirm email" bila ingin login langsung setelah sign up, atau
    biarkan aktif dan konfirmasi lewat email.
-4. **Project Settings → API**: salin
-   - Project URL → `VITE_SUPABASE_URL` dan `SUPABASE_URL`
-   - anon public key → `VITE_SUPABASE_ANON_KEY`
-   - service_role key → `SUPABASE_SERVICE_ROLE_KEY` (SERVER SAJA.
-     Jangan pernah menaruhnya di frontend, repo publik, atau prefix VITE_.)
+4. Ambil URL + kunci:
+   - Project URL (`https://<project-ref>.supabase.co`, dari tombol **Connect**
+     atau **Project Settings → Data API**) → `VITE_SUPABASE_URL` dan
+     `SUPABASE_URL`
+   - **Project Settings → API Keys**: publishable key (`sb_publishable_...`,
+     pengganti anon lama) → `VITE_SUPABASE_ANON_KEY`; secret key
+     (`sb_secret_...`, pengganti service_role lama) →
+     `SUPABASE_SERVICE_ROLE_KEY` (SERVER SAJA. Jangan pernah menaruhnya di
+     frontend, repo publik, atau prefix VITE_.)
 5. Isi env tersebut di Vercel (dan `.env` lokal bila mau mencoba auth lokal:
    salin `.env.example` menjadi `.env`, isi dua variabel VITE_ saja).
+   Di Vercel, variabel `VITE_` disimpan sebagai **Config** (memang publik ke
+   browser, dilindungi RLS), variabel server sebagai **Secret**.
 6. Buka website hasil deploy, sign up, login. Halaman MCP Connections akan
    menyatakan status "Siap" dan token yang kamu buat hash-nya tersimpan ke
    tabel `mcp_connections`.
 
-Keamanan: RLS memastikan user hanya mengakses baris miliknya lewat anon key.
-MCP server memakai service-role (bypass RLS) tetapi setiap query-nya
-difilter `owner_id` dari token yang terautentikasi, dan update file memakai
-optimistic locking revision agar tidak menimpa versi lebih baru.
+## Login Google (opsional, di samping email/password)
+
+Tombol **Login dengan Google** di layar login memakai Supabase Auth OAuth
+(`signInWithOAuth({ provider: 'google' })`). Tombolnya hanya berfungsi
+setelah setup berikut selesai; sebelum itu aplikasi menampilkan pesan error
+jujur bahwa provider belum aktif. Di mode lokal (env Supabase kosong) tombol
+nonaktif dengan penjelasan.
+
+1. **Google Cloud Console** (https://console.cloud.google.com):
+   - Buat/pilih project, lalu **APIs & Services → OAuth consent screen**:
+     isi nama aplikasi (mis. `Nayo7See AI Studio`), email support, dan
+     domain website kamu. Untuk pemakaian publik, publish consent screen-nya
+     (status "In production") agar siapa pun bisa login, bukan hanya test user.
+   - **APIs & Services → Credentials → Create Credentials → OAuth client ID**,
+     application type **Web application**.
+   - **Authorized redirect URIs**: tambahkan persis
+     `https://<project-ref>.supabase.co/auth/v1/callback`
+     (`<project-ref>` = subdomain Project URL Supabase kamu).
+   - Simpan **Client ID** dan **Client Secret** yang dihasilkan.
+2. **Supabase Dashboard → Authentication → Providers → Google**: aktifkan,
+   tempel Client ID + Client Secret dari langkah 1, simpan.
+3. **Supabase Dashboard → Authentication → URL Configuration**:
+   - **Site URL**: domain produksi kamu, mis.
+     `https://nayo7see-ai-studio.vercel.app`
+   - **Redirect URLs**: tambahkan domain produksi dan alamat dev lokal:
+     - `https://nayo7see-ai-studio.vercel.app/**`
+     - `http://localhost:5173/**`
+     Ganti domain contoh dengan domain Vercel/custom domain kamu sendiri.
+     Tanpa ini, Supabase menolak redirect balik setelah login Google.
+4. Redeploy tidak diperlukan untuk perubahan di Supabase/Google; cukup buka
+   website, klik **Login dengan Google**, pilih akun Google, dan kamu
+   diarahkan kembali ke website dalam keadaan sudah login. Akun Google dan
+   akun email dengan alamat sama diperlakukan Supabase sebagai user yang sama
+   bila identity linking aktif (default).
+
+Keamanan: RLS memastikan user hanya mengakses baris miliknya lewat
+publishable/anon key. MCP server memakai secret/service-role key (bypass
+RLS) tetapi setiap query-nya difilter `owner_id` dari token yang
+terautentikasi, dan update file memakai optimistic locking revision agar
+tidak menimpa versi lebih baru.

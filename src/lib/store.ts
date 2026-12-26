@@ -95,7 +95,7 @@ export function seedState(): StudioState {
     activities: [
       {
         id: uid(), projectId: project.id, kind: 'project_created',
-        title: 'Project contoh dibuat', detail: 'Mode lokal aktif. Hubungkan Supabase + MCP untuk sinkronisasi Claude App.',
+        title: 'Project contoh dibuat', detail: 'Workspace siap digunakan.',
         status: 'info', createdAt: Date.now(),
       },
     ],

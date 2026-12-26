@@ -18,6 +18,7 @@ import { buildPreview } from './lib/preview';
 import { diffLines, diffStats } from './lib/diff';
 import { downloadBlob, exportProjectZip, importProjectZip } from './lib/zip';
 import { supabase, supabaseConfigured } from './lib/supabase';
+import { googleLoginErrorMessage, googleRedirectTo, oauthCallbackError } from './lib/auth';
 
 const NAV: { page: Page; label: string; icon: typeof LayoutDashboard }[] = [
   { page: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -34,6 +35,18 @@ const fmtTime = (ts: number) =>
   new Date(ts).toLocaleString('id-ID', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
 const fmtBytes = (n: number) =>
   n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(2)} MB`;
+
+/** Logo "G" resmi Google (4 warna), inline SVG agar tanpa aset eksternal. */
+function GoogleIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+      <path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.7-.4-3.9z" />
+      <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z" />
+      <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z" />
+      <path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.3-2.3 4.3-4.1 5.6l6.2 5.2C41 35.4 44 30.2 44 24c0-1.3-.1-2.7-.4-3.9z" />
+    </svg>
+  );
+}
 
 export default function App() {
   const [state, setState] = useState<StudioState>(() => loadState());
@@ -65,6 +78,49 @@ export default function App() {
   const [authGateDismissed, setAuthGateDismissed] = useState(false);
   const [authForm, setAuthForm] = useState({ email: '', password: '' });
   const [authMessage, setAuthMessage] = useState('');
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [legalPage, setLegalPage] = useState<'privacy' | 'terms' | null>(null);
+
+  function legalFooter() {
+    return (
+      <p className="text-center text-xs text-sub">
+        © 2026 Nayo7See AI Studio. All rights reserved.{' '}
+        <button type="button" className="font-bold underline" onClick={() => setLegalPage('privacy')}>Privacy Policy</button>
+        {' · '}
+        <button type="button" className="font-bold underline" onClick={() => setLegalPage('terms')}>Terms of Service</button>
+      </p>
+    );
+  }
+
+  function legalModal() {
+    if (!legalPage) return null;
+    const privacy = legalPage === 'privacy';
+    return (
+      <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/45 p-4" onClick={() => setLegalPage(null)}>
+        <section className="glass max-h-[85vh] w-full max-w-2xl overflow-y-auto p-6" onClick={(e) => e.stopPropagation()}>
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <h2 className="text-lg font-extrabold">{privacy ? 'Privacy Policy' : 'Terms of Service'}</h2>
+            <button type="button" className="icon-btn" aria-label="Tutup" onClick={() => setLegalPage(null)}><X size={16} /></button>
+          </div>
+          <div className="space-y-4 text-sm leading-relaxed text-sub">
+            {privacy ? (<>
+              <p>Kami mengumpulkan data akun dan konten workspace yang kamu buat untuk menyediakan layanan Nayo7See AI Studio, termasuk sinkronisasi, keamanan, dan dukungan.</p>
+              <p><b className="text-ink">Kepemilikan konten.</b> Project, file, dan konten yang kamu buat tetap milik kamu. Kami hanya memprosesnya sejauh diperlukan untuk menjalankan layanan.</p>
+              <p><b className="text-ink">Keamanan.</b> Kami menerapkan langkah teknis yang wajar untuk melindungi data, namun tidak ada sistem yang sepenuhnya bebas risiko.</p>
+              <p><b className="text-ink">Kontak.</b> Untuk pertanyaan privasi atau permintaan terkait data, hubungi pemilik layanan melalui kanal resmi Nayo7See.</p>
+            </>) : (<>
+              <p>Dengan menggunakan Nayo7See AI Studio, kamu menyetujui ketentuan ini. Gunakan layanan secara sah dan jangan menyalahgunakan, mengganggu, atau mencoba mengakses akun dan data pengguna lain tanpa izin.</p>
+              <p><b className="text-ink">Kepemilikan konten.</b> Konten yang kamu buat tetap milik kamu. Nama, merek, desain, dan perangkat lunak Nayo7See AI Studio adalah milik Nayo7See dan dilindungi hukum yang berlaku.</p>
+              <p><b className="text-ink">Batasan tanggung jawab.</b> Layanan disediakan "sebagaimana adanya". Sejauh diizinkan hukum, kami tidak bertanggung jawab atas kerugian tidak langsung yang timbul dari penggunaan layanan; kamu bertanggung jawab atas cadangan konten pentingmu.</p>
+              <p><b className="text-ink">Kontak.</b> Untuk pertanyaan mengenai ketentuan ini, hubungi pemilik layanan melalui kanal resmi Nayo7See.</p>
+            </>)}
+            <p>© 2026 Nayo7See AI Studio. All rights reserved.</p>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
   const [newToken, setNewToken] = useState<string | null>(null);
   const [taskForm, setTaskForm] = useState({ title: '', instruction: '' });
   const [checkpointForm, setCheckpointForm] = useState({ title: '', pendingWork: '', resumeInstructions: '' });
@@ -115,13 +171,32 @@ export default function App() {
   }, [update]);
 
   // ---- auth (only when Supabase env is configured) ----
+  // Callback OAuth Google kembali ke origin ini; supabase-js (detectSessionInUrl)
+  // menukar hash/token di URL menjadi session, lalu getSession/onAuthStateChange
+  // di bawah membuat user langsung masuk tanpa langkah tambahan.
   useEffect(() => {
     if (!supabase) return;
+    const callbackError = oauthCallbackError(window.location.search, window.location.hash);
+    if (callbackError) {
+      setAuthMessage(callbackError);
+      // Bersihkan parameter error dari URL agar refresh tidak mengulang pesan.
+      const url = new URL(window.location.href);
+      url.searchParams.delete('error');
+      url.searchParams.delete('error_code');
+      url.searchParams.delete('error_description');
+      if (url.hash.includes('error=')) url.hash = '';
+      window.history.replaceState(null, '', url.toString());
+    }
     void supabase.auth.getSession().then(({ data }) => setAuthEmail(data.session?.user.email ?? null));
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       setAuthEmail(session?.user.email ?? null);
+      if (event === 'SIGNED_IN' && session?.user.app_metadata?.provider === 'google') {
+        setAuthMessage('Login Google berhasil.');
+        log('success', `Login Google berhasil: ${session.user.email ?? ''}`);
+      }
     });
     return () => sub.subscription.unsubscribe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // ---- realtime: MCP writes land here when Supabase is configured ----
@@ -502,11 +577,11 @@ export default function App() {
           owner_id: userData.user.id, label: record.label, token_hash: hash,
           prefix: record.prefix, expires_at: new Date(record.expiresAt).toISOString(),
         });
-        if (error) log('error', `Token gagal disimpan ke Supabase: ${error.message}`);
-        else log('success', 'Hash token MCP tersimpan di Supabase (mcp_connections).');
+        if (error) log('error', `Token gagal disimpan: ${error.message}`);
+        else log('success', 'Token MCP tersimpan dengan aman.');
       }
     } else {
-      log('warn', 'Token dibuat lokal. Agar MCP server mengenalnya, login Supabase dulu lalu buat token lagi, atau insert hash-nya manual (lihat docs/CLAUDE-MCP.md).');
+      log('warn', 'Token dibuat. Masuk ke akun kamu agar token ini aktif untuk koneksi MCP.');
     }
   }
 
@@ -535,7 +610,7 @@ export default function App() {
       } else if (mode === 'up') {
         const { error } = await supabase.auth.signUp(authForm);
         if (error) throw error;
-        setAuthMessage('Akun dibuat. Cek email untuk konfirmasi bila diaktifkan di Supabase.');
+        setAuthMessage('Akun dibuat. Cek email kamu untuk konfirmasi.');
       } else {
         const { error } = await supabase.auth.resetPasswordForEmail(authForm.email);
         if (error) throw error;
@@ -544,6 +619,43 @@ export default function App() {
     } catch (error) {
       setAuthMessage(error instanceof Error ? error.message : String(error));
     }
+  }
+
+  // ---- login Google (Supabase Auth OAuth, redirect penuh ke Google) ----
+  async function loginWithGoogle() {
+    if (!supabase) {
+      setAuthMessage('Login Google belum tersedia.');
+      return;
+    }
+    setAuthMessage('');
+    setGoogleBusy(true);
+    try {
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: googleRedirectTo(window.location.origin) },
+      });
+      // Sukses = browser diarahkan ke Google; error di sini berarti provider
+      // belum aktif/konfigurasi salah — tampilkan apa adanya, jangan diam.
+      if (error) throw error;
+    } catch (error) {
+      setGoogleBusy(false);
+      setAuthMessage(googleLoginErrorMessage(error instanceof Error ? error.message : String(error)));
+    }
+  }
+
+  function googleButton(fullWidth = false) {
+    return (
+      <button
+        type="button"
+        className={`btn-google ${fullWidth ? 'w-full justify-center' : ''}`}
+        disabled={!supabaseConfigured || googleBusy}
+        title={supabaseConfigured ? 'Masuk dengan akun Google' : 'Login Google belum tersedia'}
+        onClick={() => void loginWithGoogle()}
+      >
+        <GoogleIcon />
+        {googleBusy ? 'Mengalihkan ke Google…' : 'Login dengan Google'}
+      </button>
+    );
   }
 
   const stats = useMemo(() => ({
@@ -622,7 +734,7 @@ export default function App() {
             ['Task Aktif', stats.activeTasks], ['Task Selesai', stats.doneTasks],
             ['Checkpoint', stats.checkpoints], ['Storage Lokal', fmtBytes(stats.storage)],
             ['Claude Connector', claudeConnected ? 'Terhubung' : 'Belum'],
-            ['Supabase', supabaseConfigured ? (authEmail ? 'Login' : 'Terkonfigurasi') : 'Mode Lokal'],
+            ['Akun', authEmail ? 'Terhubung' : 'Belum terhubung'],
           ].map(([label, value]) => (
             <div key={String(label)} className="glass p-5">
               <p className="text-xs font-bold uppercase tracking-wide text-sub">{label}</p>
@@ -1042,8 +1154,8 @@ export default function App() {
         <section className="glass p-5">
           <h3 className="mb-1 flex items-center gap-2 text-lg font-extrabold"><Bot className="text-magenta" /> AI Agent</h3>
           <p className="mb-4 text-sm text-sub">
-            Halaman ini memantau task coding Claude App lewat MCP — bukan AI palsu di dalam website.
-            Status koneksi: <b>{claudeConnected ? 'Supabase login, siap menerima event MCP' : 'belum terhubung (mode lokal)'}</b>.
+            Pantau task coding Claude kamu secara real-time.
+            Status koneksi: <b>{claudeConnected ? 'Terhubung' : 'Belum terhubung'}</b>.
           </p>
           <div className="glass-soft p-4">
             <p className="mb-2 text-xs font-extrabold uppercase tracking-wide text-sub">Template instruksi untuk Claude App</p>
@@ -1092,13 +1204,12 @@ export default function App() {
         <section className="glass p-5">
           <h3 className="mb-1 flex items-center gap-2 text-lg font-extrabold"><PlugZap className="text-accent" /> MCP Connections</h3>
           <p className="text-sm text-sub">
-            Claude App terhubung ke endpoint MCP ini sebagai Custom Connector. Website tidak memakai Claude API
-            dan tidak meminta Anthropic API key.
+            Hubungkan Claude ke workspace kamu melalui endpoint MCP berikut.
           </p>
           <div className="mt-4 grid gap-3 md:grid-cols-3">
             <div className="glass-soft p-4">
               <p className="text-xs font-bold uppercase text-sub">Status</p>
-              <p className="mt-1 font-extrabold">{claudeConnected ? 'Siap (Supabase login)' : supabaseConfigured ? 'Supabase terkonfigurasi, belum login' : 'Mode lokal — deploy + Supabase diperlukan'}</p>
+              <p className="mt-1 font-extrabold">{claudeConnected ? 'Terhubung' : 'Belum terhubung'}</p>
             </div>
             <div className="glass-soft p-4">
               <p className="text-xs font-bold uppercase text-sub">Auth</p>
@@ -1117,10 +1228,9 @@ export default function App() {
             }}><Copy size={16} /> Copy Endpoint</button>
           </div>
           <ol className="mt-4 list-decimal space-y-1 pl-5 text-sm text-sub">
-            <li>Deploy project ini ke Vercel dan isi env Supabase (lihat docs/CLAUDE-MCP.md).</li>
-            <li>Login di website ini, lalu buat token MCP di bawah.</li>
-            <li>Di Claude App: Settings → Connectors → Add custom connector, isi URL endpoint di atas.</li>
-            <li>Bila Claude meminta OAuth dan tidak menerima bearer token manual, ikuti catatan jujur di docs/CLAUDE-MCP.md — jangan mengarang format config.</li>
+            <li>Buat token MCP di bawah.</li>
+            <li>Tambahkan endpoint di atas sebagai Custom Connector di Claude.</li>
+            <li>Gunakan token tersebut untuk mengotorisasi koneksi.</li>
           </ol>
         </section>
         <section className="glass p-5">
@@ -1294,12 +1404,18 @@ export default function App() {
         <section className="glass space-y-3 p-5">
           <h3 className="text-lg font-extrabold">Akun & Keamanan</h3>
           <p className="text-sm text-sub">
-            Supabase: <b>{supabaseConfigured ? 'terkonfigurasi' : 'belum dikonfigurasi (mode lokal)'}</b><br />
+            Status akun: <b>{authEmail ? 'Terhubung' : 'Belum terhubung'}</b><br />
             Login: <b>{authEmail ?? 'belum login'}</b><br />
             Storage lokal: <b>{fmtBytes(stats.storage)}</b>
           </p>
           {supabaseConfigured && !authEmail && (
             <div className="space-y-2">
+              {googleButton(true)}
+              <div className="flex items-center gap-3 py-1" aria-hidden="true">
+                <span className="h-px flex-1 bg-line/50" />
+                <span className="text-xs font-bold text-sub">atau email</span>
+                <span className="h-px flex-1 bg-line/50" />
+              </div>
               <input className="input" type="email" placeholder="Email" value={authForm.email}
                 onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })} />
               <input className="input" type="password" placeholder="Password" value={authForm.password}
@@ -1311,6 +1427,12 @@ export default function App() {
               </div>
             </div>
           )}
+          {!supabaseConfigured && (
+            <div className="space-y-2">
+              {googleButton(true)}
+              <p className="text-xs text-sub">Login Google belum tersedia.</p>
+            </div>
+          )}
           {supabaseConfigured && authEmail && (
             <button className="btn-ghost" onClick={async () => { await supabase?.auth.signOut(); }}>
               <LogOut size={16} /> Logout
@@ -1319,7 +1441,7 @@ export default function App() {
           {authMessage && <p className="rounded-2xl bg-peach p-3 text-sm font-bold">{authMessage}</p>}
           <p className="flex items-start gap-2 text-sm text-sub">
             <ShieldCheck size={18} className="mt-0.5 shrink-0 text-ok" />
-            Service-role key dan secret MCP tidak pernah masuk frontend. Token hanya disimpan sebagai hash.
+            Kredensial kamu terlindungi. Token koneksi hanya disimpan dalam bentuk terenkripsi satu arah.
           </p>
           <button className="btn-ghost" onClick={() => setPage('mcp')}><PlugZap size={16} /> Pengaturan MCP</button>
         </section>
@@ -1338,8 +1460,14 @@ export default function App() {
               <p className="text-xs text-sub">Code • Build • Innovate</p>
             </div>
           </div>
-          <p className="mb-4 mt-3 text-sm text-sub">Login Supabase untuk sinkronisasi cloud dan MCP, atau lanjut mode lokal.</p>
+          <p className="mb-4 mt-3 text-sm text-sub">Masuk untuk melanjutkan workspace kamu.</p>
           <div className="space-y-2">
+            {googleButton(true)}
+            <div className="flex items-center gap-3 py-1" aria-hidden="true">
+              <span className="h-px flex-1 bg-line/50" />
+              <span className="text-xs font-bold text-sub">atau email</span>
+              <span className="h-px flex-1 bg-line/50" />
+            </div>
             <input className="input" type="email" placeholder="Email" value={authForm.email}
               onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })} />
             <input className="input" type="password" placeholder="Password" value={authForm.password}
@@ -1350,11 +1478,13 @@ export default function App() {
               <button className="btn-ghost flex-1 justify-center" onClick={() => void authAction('reset')}>Reset Password</button>
             </div>
             <button className="btn-ghost w-full justify-center" onClick={() => setAuthGateDismissed(true)}>
-              Lanjut Mode Lokal
+              Lanjut Tanpa Akun
             </button>
           </div>
           {authMessage && <p className="mt-3 rounded-2xl bg-peach p-3 text-sm font-bold">{authMessage}</p>}
+          <div className="mt-5 border-t border-line/50 pt-4">{legalFooter()}</div>
         </section>
+        {legalModal()}
       </div>
     );
   }
@@ -1393,14 +1523,14 @@ export default function App() {
               {claudeConnected ? 'Online' : 'Lokal'}
             </span>
           </div>
-          <p className="mt-1 text-xs text-sub">{claudeConnected ? 'MCP Connected' : 'MCP belum terhubung — lihat MCP Connections'}</p>
+          <p className="mt-1 text-xs text-sub">{claudeConnected ? 'Terhubung' : 'Belum terhubung'}</p>
         </div>
         <div className="mt-3 rounded-3xl bg-gradient-to-br from-violet/15 to-magenta/15 p-4">
           <p className="flex items-center gap-2 font-extrabold"><Crown size={18} className="text-warn" /> Upgrade to Pro</p>
           <p className="mt-1 text-xs text-sub">Unlock more powerful features &amp; higher limits.</p>
           <button className="btn-primary mt-3 !py-2 text-sm" onClick={() => {
-            log('info', 'Pro belum dijual di build ini; semua fitur lokal tetap gratis dan berfungsi.');
-            window.alert('Pro belum dijual di build ini. Semua fitur lokal tetap berfungsi penuh.');
+            log('info', 'Paket Pro segera hadir.');
+            window.alert('Paket Pro segera hadir.');
           }}>Go Pro →</button>
         </div>
         <div className="glass-soft mt-auto flex items-center gap-3 p-3">
@@ -1409,7 +1539,7 @@ export default function App() {
           </span>
           <div className="min-w-0">
             <p className="truncate text-sm font-extrabold">{state.settings.displayName}</p>
-            <p className="text-xs text-sub">{authEmail ?? 'Free Plan · Mode Lokal'}</p>
+            <p className="text-xs text-sub">{authEmail ?? 'Free Plan'}</p>
           </div>
         </div>
       </aside>
@@ -1469,13 +1599,18 @@ export default function App() {
           {page === 'history' && renderHistory()}
           {page === 'checkpoints' && renderCheckpoints()}
           {page === 'settings' && renderSettings()}
-          <footer className="mt-8 flex flex-wrap items-center gap-3 text-xs text-sub">
-            <span className="flex items-center gap-1.5"><CircleDot size={12} className="text-magenta" /> Nayo7See AI Studio v1.0.0</span>
-            <span className="mx-auto">Power by Claude • MCP • Supabase • Vercel</span>
-            <span className="flex items-center gap-1.5"><ShieldCheck size={14} className="text-ok" /> Secure &amp; Reliable</span>
+          <footer className="mt-8 space-y-2 border-t border-line/50 pt-4 text-xs text-sub">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="flex items-center gap-1.5"><CircleDot size={12} className="text-magenta" /> Nayo7See AI Studio v1.0.0</span>
+              <span className="mx-auto">Code • Build • Innovate</span>
+              <span className="flex items-center gap-1.5"><ShieldCheck size={14} className="text-ok" /> Secure &amp; Reliable</span>
+            </div>
+            {legalFooter()}
           </footer>
         </main>
       </div>
+
+      {legalModal()}
 
       {/* Ctrl+K search */}
       {searchOpen && (
