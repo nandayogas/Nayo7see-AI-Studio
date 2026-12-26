@@ -8,7 +8,10 @@
  * - Pilihan tutup diingat 7 hari.
  */
 
-export const APK_DOWNLOAD_URL = '/Nayo7See-AI-Studio.apk';
+// APK di-host di Google Drive pemilik (link publik reader); file biner
+// tidak bisa ikut terpush ke repo, jadi tombol mengarah ke unduhan Drive.
+export const APK_DOWNLOAD_URL =
+  'https://drive.usercontent.google.com/download?id=1yrocpldA_zbCtKVf4kHAbi-kNVhsmUDL&export=download&confirm=t';
 export const APP_BANNER_STORAGE_KEY = 'nayo7see-app-banner-dismissed-at';
 export const APP_BANNER_DISMISS_MS = 7 * 24 * 60 * 60 * 1000;
 export const STUDIO_APP_UA_MARKER = 'Nayo7SeeStudioApp';

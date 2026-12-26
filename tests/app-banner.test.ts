@@ -58,7 +58,9 @@ describe('banner aplikasi Android', () => {
     expect(readAppBannerDismissedAt({ getItem: () => 'rusak' })).toBeNull();
   });
 
-  it('mengarah ke APK di domain sendiri', () => {
-    expect(APK_DOWNLOAD_URL).toBe('/Nayo7See-AI-Studio.apk');
+  it('mengarah ke unduhan APK di Google Drive pemilik', () => {
+    expect(APK_DOWNLOAD_URL).toBe(
+      'https://drive.usercontent.google.com/download?id=1yrocpldA_zbCtKVf4kHAbi-kNVhsmUDL&export=download&confirm=t',
+    );
   });
 });
