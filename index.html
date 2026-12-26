@@ -3,8 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <!-- viewport-fit + interactive-widget: layout stabil saat keyboard virtual muncul.
-         user-scalable TIDAK dimatikan agar pinch-zoom aksesibilitas tetap bisa. -->
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+         maximum-scale=1 mencegah auto-zoom fokus Chrome Android mode desktop;
+         trade-off: pinch-zoom halaman aplikasi dibatasi (preview tetap bisa di-scroll). -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <title>Nayo7See AI Studio</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />

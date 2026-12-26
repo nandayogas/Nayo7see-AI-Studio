@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as monaco from 'monaco-editor';
 import editorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
 import jsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker';
@@ -7,6 +7,7 @@ import htmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker';
 import tsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker';
 import { languageOf } from '../lib/types';
 import { typingFrames, TYPING_FRAME_MS } from '../lib/typing';
+import { currentTouchFontMin } from '../lib/zoom';
 
 self.MonacoEnvironment = {
   getWorker(_workerId: string, label: string) {
@@ -53,10 +54,21 @@ interface Props {
  * a dirty buffer is never silently overwritten — App surfaces the conflict.
  */
 export default function CodeEditor({ fileKey, path, content, revision, fontSize, aiTyping, onAiTypingDone, onChange, onCursor, onReady }: Props) {
-  // Font editor minimal 16px di SEMUA viewport: browser HP auto-zoom
-  // viewport saat textarea Monaco berfont <16px disentuh, dan mode desktop
-  // di HP membuat viewport lebar sehingga syarat lebar layar tidak cukup.
-  const effectiveFontSize = Math.max(fontSize, 16);
+  // Font editor minimal mengikuti skala layar fisik: di Chrome Android mode
+  // desktop viewport ~980px diskalakan ke layar ~390px, jadi 16px CSS tampil
+  // ~6px fisik dan Chrome tetap auto-zoom saat fokus. currentTouchFontMin
+  // menaikkan font (mis. 41px) agar ukuran fisiknya >=16px; mode biasa 16px.
+  const [touchFontMin, setTouchFontMin] = useState(currentTouchFontMin);
+  useEffect(() => {
+    const onResize = () => setTouchFontMin(currentTouchFontMin());
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
+  }, []);
+  const effectiveFontSize = Math.max(fontSize, touchFontMin);
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const stateRef = useRef({ content, revision, dirty: false });
