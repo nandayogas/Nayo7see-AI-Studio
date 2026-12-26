@@ -2,62 +2,123 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Tema: Dark = ungu gelap neon (referensi user), Light = putih polos.
+   Semua warna permukaan lewat CSS variables agar satu class melayani dua tema. */
+:root, :root[data-theme='dark'] {
+  --c-base: 18 8 38;        /* #120826 background ungu gelap */
+  --c-cream: 38 20 72;      /* panel ungu */
+  --c-peach: 76 29 149;     /* aksen panel / chip ungu terang */
+  --c-line: 124 58 237;     /* border violet */
+  --c-accent: 232 121 249;  /* fuchsia neon */
+  --c-ink: 243 232 255;     /* teks utama */
+  --c-sub: 196 181 253;     /* teks sekunder */
+  --panel: linear-gradient(150deg, rgba(59, 28, 110, .72), rgba(35, 16, 72, .78));
+  --panel-soft: rgba(76, 29, 149, .35);
+  --panel-border: rgba(168, 85, 247, .45);
+  --surface: rgba(59, 28, 110, .55);
+  --surface-hover: rgba(109, 40, 217, .55);
+  --nav-ink: #E9D5FF;
+  --nav-hover: rgba(109, 40, 217, .45);
+  --nav-active: linear-gradient(90deg, rgba(124, 58, 237, .85), rgba(192, 38, 211, .65));
+  --shadow-glass: 0 18px 45px -18px rgba(124, 58, 237, .55);
+  --shadow-soft: 0 8px 28px -12px rgba(124, 58, 237, .5);
+  --scroll-thumb: rgba(168, 85, 247, .65);
+  --body-bg:
+    radial-gradient(1000px 560px at 85% -10%, rgba(192, 38, 211, .38), transparent 60%),
+    radial-gradient(800px 560px at -10% 110%, rgba(124, 58, 237, .42), transparent 55%),
+    linear-gradient(160deg, #1B0B38 0%, #120826 55%, #0D061E 100%);
+  color-scheme: dark;
+}
+:root[data-theme='light'] {
+  --c-base: 255 255 255;    /* putih polos */
+  --c-cream: 255 255 255;
+  --c-peach: 243 232 255;   /* chip ungu sangat muda */
+  --c-line: 221 214 254;
+  --c-accent: 192 38 211;
+  --c-ink: 32 39 52;
+  --c-sub: 100 116 139;
+  --panel: #FFFFFF;
+  --panel-soft: #FFFFFF;
+  --panel-border: rgba(221, 214, 254, .9);
+  --surface: #FFFFFF;
+  --surface-hover: #FAF5FF;
+  --nav-ink: #334155;
+  --nav-hover: #F5F3FF;
+  --nav-active: linear-gradient(90deg, #F3E8FF, #FAE8FF);
+  --shadow-glass: 0 18px 45px -22px rgba(124, 58, 237, .28);
+  --shadow-soft: 0 8px 28px -14px rgba(124, 58, 237, .25);
+  --scroll-thumb: rgba(196, 181, 253, .9);
+  --body-bg: #FFFFFF;
+  color-scheme: light;
+}
+
 html, body, #root { height: 100%; }
 body {
   font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
-  background:
-    radial-gradient(900px 500px at 85% -10%, rgba(249, 232, 220, .9), transparent 60%),
-    radial-gradient(700px 500px at -10% 110%, rgba(242, 138, 53, .18), transparent 55%),
-    #F5F3F1;
-  color: #202734;
+  background: var(--body-bg);
+  background-attachment: fixed;
+  color: rgb(var(--c-ink));
+  transition: background-color .25s ease, color .25s ease;
 }
 
 .glass {
-  background: linear-gradient(150deg, rgba(255, 249, 244, .92), rgba(249, 232, 220, .75));
-  border: 1px solid rgba(232, 180, 142, .8);
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
   border-radius: 26px;
-  box-shadow: 0 18px 45px -18px rgba(180, 110, 50, .35);
+  box-shadow: var(--shadow-glass);
   backdrop-filter: blur(14px);
 }
 .glass-soft {
-  background: rgba(255, 249, 244, .72);
-  border: 1px solid rgba(232, 180, 142, .55);
+  background: var(--panel-soft);
+  border: 1px solid var(--panel-border);
   border-radius: 20px;
   backdrop-filter: blur(10px);
 }
 .btn-primary {
-  background: linear-gradient(90deg, #F28A35, #E91E9C);
+  background: linear-gradient(90deg, #C026D3, #E91E9C);
   color: #fff; font-weight: 800; border-radius: 16px;
   padding: .65rem 1.2rem; display: inline-flex; align-items: center; gap: .5rem;
-  box-shadow: 0 10px 24px -10px rgba(233, 30, 156, .6);
+  box-shadow: 0 10px 24px -10px rgba(233, 30, 156, .65);
 }
-.btn-primary:hover { filter: brightness(1.06); }
+.btn-primary:hover { filter: brightness(1.1); }
 .btn-ghost {
-  background: rgba(255, 255, 255, .75); border: 1px solid rgba(232, 180, 142, .8);
-  color: #202734; font-weight: 700; border-radius: 16px;
+  background: var(--surface); border: 1px solid var(--panel-border);
+  color: rgb(var(--c-ink)); font-weight: 700; border-radius: 16px;
   padding: .65rem 1.1rem; display: inline-flex; align-items: center; gap: .5rem;
 }
-.btn-ghost:hover { background: #FFF9F4; }
+.btn-ghost:hover { background: var(--surface-hover); }
 .icon-btn {
   width: 38px; height: 38px; display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 12px; color: #697384; background: rgba(255, 255, 255, .6);
-  border: 1px solid rgba(232, 180, 142, .45);
+  border-radius: 12px; color: rgb(var(--c-sub)); background: var(--surface);
+  border: 1px solid var(--panel-border);
 }
-.icon-btn:hover { color: #202734; background: #fff; }
+.icon-btn:hover { color: rgb(var(--c-ink)); background: var(--surface-hover); }
 .input {
-  width: 100%; background: rgba(255, 255, 255, .85); border: 1px solid rgba(232, 180, 142, .8);
-  border-radius: 14px; padding: .65rem .9rem; outline: none; color: #202734;
+  width: 100%; background: var(--surface); border: 1px solid var(--panel-border);
+  border-radius: 14px; padding: .65rem .9rem; outline: none; color: rgb(var(--c-ink));
 }
-.input:focus { border-color: #F28A35; box-shadow: 0 0 0 3px rgba(242, 138, 53, .2); }
+.input::placeholder { color: rgb(var(--c-sub)); }
+.input:focus { border-color: #C026D3; box-shadow: 0 0 0 3px rgba(192, 38, 211, .25); }
 .nav-item {
   display: flex; align-items: center; gap: .75rem; width: 100%; text-align: left;
-  padding: .8rem 1rem; border-radius: 16px; font-weight: 700; color: #3c4657;
+  padding: .8rem 1rem; border-radius: 16px; font-weight: 700; color: var(--nav-ink);
 }
-.nav-item:hover { background: rgba(249, 232, 220, .8); }
-.nav-item.active { background: linear-gradient(90deg, #F9E8DC, #FBE3D3); color: #202734; box-shadow: inset 0 0 0 1px rgba(232, 180, 142, .7); }
+.nav-item:hover { background: var(--nav-hover); }
+.nav-item.active { background: var(--nav-active); color: rgb(var(--c-ink)); box-shadow: inset 0 0 0 1px var(--panel-border); }
 .chip {
   display: inline-flex; align-items: center; gap: .35rem; font-size: 11px; font-weight: 800;
   padding: .2rem .6rem; border-radius: 999px;
 }
 .scroll-thin::-webkit-scrollbar { width: 8px; height: 8px; }
-.scroll-thin::-webkit-scrollbar-thumb { background: rgba(232, 180, 142, .8); border-radius: 8px; }
+.scroll-thin::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 8px; }
+
+/* Di mode dark, permukaan bg-white/* menjadi panel ungu translucent.
+   Di mode light tetap putih polos sesuai class aslinya. */
+:root[data-theme='dark'] .bg-white { background-color: rgba(76, 29, 149, .5); }
+:root[data-theme='dark'] .bg-white\/50 { background-color: rgba(76, 29, 149, .32); }
+:root[data-theme='dark'] .bg-white\/55 { background-color: rgba(76, 29, 149, .36); }
+:root[data-theme='dark'] .bg-white\/60 { background-color: rgba(76, 29, 149, .4); }
+:root[data-theme='dark'] .bg-white\/70 { background-color: rgba(76, 29, 149, .48); }
+:root[data-theme='dark'] .hover\:bg-white:hover { background-color: rgba(109, 40, 217, .55); }
+:root[data-theme='dark'] .hover\:bg-white\/70:hover { background-color: rgba(109, 40, 217, .5); }
+:root[data-theme='dark'] .hover\:bg-white\/80:hover { background-color: rgba(109, 40, 217, .6); }

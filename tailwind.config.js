@@ -4,16 +4,18 @@ export default {
   theme: {
     extend: {
       colors: {
-        base: '#F5F3F1', cream: '#FFF9F4', peach: '#F9E8DC', line: '#E8B48E',
-        accent: '#F28A35', editor: '#252C33', runtime: '#1B222B',
-        ink: '#202734', sub: '#697384', ok: '#22B573', err: '#E05252', warn: '#E9A23B',
+        base: 'rgb(var(--c-base) / <alpha-value>)', cream: 'rgb(var(--c-cream) / <alpha-value>)',
+        peach: 'rgb(var(--c-peach) / <alpha-value>)', line: 'rgb(var(--c-line) / <alpha-value>)',
+        accent: 'rgb(var(--c-accent) / <alpha-value>)', editor: '#1B1030', runtime: '#150A28',
+        ink: 'rgb(var(--c-ink) / <alpha-value>)', sub: 'rgb(var(--c-sub) / <alpha-value>)',
+        ok: '#22B573', err: '#E05252', warn: '#E9A23B',
         magenta: '#E91E9C', violet: '#7C3AED',
       },
       fontFamily: {
         sans: ['"Plus Jakarta Sans"', 'system-ui', 'sans-serif'],
         mono: ['"JetBrains Mono"', 'monospace'],
       },
-      boxShadow: { glass: '0 18px 45px -18px rgba(180,110,50,.35)', soft: '0 8px 28px -12px rgba(180,110,50,.30)' },
+      boxShadow: { glass: 'var(--shadow-glass)', soft: 'var(--shadow-soft)' },
     },
   },
   plugins: [],

@@ -4,7 +4,7 @@ import {
   Search, Bell, Menu, X, Plus, Play, Save, Undo2, Redo2, AlignLeft, Copy, Trash2, RefreshCw,
   Maximize2, Monitor, Tablet, Smartphone, ChevronDown, FileCode2, FilePlus2, Download, Upload,
   CheckCircle2, AlertTriangle, Info, XCircle, Crown, Sparkles, KeyRound, ShieldCheck, LogOut,
-  ArrowLeft, Pencil, Files, GitCompareArrows, RotateCcw, TerminalSquare, Activity, CircleDot,
+  ArrowLeft, Pencil, Files, GitCompareArrows, RotateCcw, TerminalSquare, Activity, CircleDot, Sun, Moon,
 } from 'lucide-react';
 import CodeEditor, { type EditorActions } from './components/CodeEditor';
 import type {
@@ -103,6 +103,15 @@ export default function App() {
       ...s,
       activities: [{ ...event, id: uid(), createdAt: Date.now() }, ...s.activities].slice(0, 300),
     }));
+  }, [update]);
+
+  // ---- tema Dark (ungu neon) / Light (putih polos), persisten di settings + localStorage ----
+  useEffect(() => {
+    document.documentElement.dataset.theme = state.settings.theme;
+    try { localStorage.setItem('nayo7see-theme', state.settings.theme); } catch { /* storage penuh: tema tetap jalan sesi ini */ }
+  }, [state.settings.theme]);
+  const toggleTheme = useCallback(() => {
+    update((s) => ({ ...s, settings: { ...s.settings, theme: s.settings.theme === 'dark' ? 'light' : 'dark' } }));
   }, [update]);
 
   // ---- auth (only when Supabase env is configured) ----
@@ -1247,6 +1256,13 @@ export default function App() {
           <label className="block text-sm font-bold">Nama tampilan
             <input className="input mt-1" value={s.displayName} onChange={(e) => patch({ displayName: e.target.value })} />
           </label>
+          <label className="block text-sm font-bold">Tema tampilan
+            <select className="input mt-1" value={s.theme}
+              onChange={(e) => patch({ theme: e.target.value as typeof s.theme })}>
+              <option value="dark">Dark — ungu neon</option>
+              <option value="light">Light — putih polos</option>
+            </select>
+          </label>
           <label className="flex items-center gap-2 text-sm font-bold">
             <input type="checkbox" checked={s.autosave} onChange={(e) => patch({ autosave: e.target.checked })} /> Autosave
           </label>
@@ -1412,6 +1428,11 @@ export default function App() {
             <span className={`h-2 w-2 rounded-full ${online ? 'bg-ok' : 'bg-err'}`} />
             {online ? 'Online' : 'Offline'}
           </span>
+          <button className="icon-btn" onClick={toggleTheme}
+            title={state.settings.theme === 'dark' ? 'Mode Light (putih polos)' : 'Mode Dark (ungu neon)'}
+            aria-label={state.settings.theme === 'dark' ? 'Aktifkan mode light' : 'Aktifkan mode dark'}>
+            {state.settings.theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+          </button>
           <div className="relative">
             <button className="icon-btn" title="Notifikasi aktivitas" onClick={() => setBellOpen((v) => !v)}>
               <Bell size={18} />

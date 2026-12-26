@@ -96,6 +96,7 @@ export interface StudioSettings {
   defaultViewport: 'desktop' | 'tablet' | 'mobile';
   editorFontSize: number;
   notifications: boolean;
+  theme: 'dark' | 'light';
 }
 
 export interface StudioState {

@@ -102,7 +102,7 @@ export function seedState(): StudioState {
     tokens: [],
     settings: {
       displayName: 'Nanda Yogha', autosave: true, autoPreview: true,
-      defaultViewport: 'desktop', editorFontSize: 13, notifications: true,
+      defaultViewport: 'desktop', editorFontSize: 13, notifications: true, theme: 'dark',
     },
     activeProjectId: project.id,
   };
