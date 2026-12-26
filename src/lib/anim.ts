@@ -148,3 +148,24 @@ export function animateStatusDots(root: ParentNode | null): () => void {
     gsap.set(dots, { clearProps: 'transform,opacity' });
   };
 }
+
+/** Banner unduh aplikasi masuk halus dari atas. */
+export function animateBannerEnter(el: HTMLElement | null): () => void {
+  if (!el || prefersReducedMotion()) return () => undefined;
+  const tween = gsap.fromTo(
+    el,
+    { autoAlpha: 0, y: -14 },
+    {
+      autoAlpha: 1,
+      y: 0,
+      duration: 0.42,
+      ease: 'power3.out',
+      delay: 0.15,
+      clearProps: 'transform,opacity,visibility',
+    },
+  );
+  return () => {
+    tween.kill();
+    gsap.set(el, { clearProps: 'transform,opacity,visibility' });
+  };
+}

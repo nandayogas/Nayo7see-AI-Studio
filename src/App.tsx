@@ -46,8 +46,12 @@ import {
 } from './lib/checkpoint';
 import { mcpEndpointFor } from './lib/mcp';
 import {
-  animateDrawerItems, animateModalEnter, animatePageEnter, animateStatusDots,
+  animateBannerEnter, animateDrawerItems, animateModalEnter, animatePageEnter, animateStatusDots,
 } from './lib/anim';
+import {
+  APK_DOWNLOAD_URL, readAppBannerDismissedAt, shouldShowAppBanner,
+  writeAppBannerDismissedAt,
+} from './lib/appBanner';
 import {
   filesSignature, githubApiCall, githubProjectOptions,
   resolveGithubSelectedProject, type GithubConnectionStatus,
@@ -144,6 +148,50 @@ export default function App() {
   const pageWrapRef = useRef<HTMLDivElement | null>(null);
   const sidebarRef = useRef<HTMLElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  // Banner unduh aplikasi Android: hanya browser Android, bukan di dalam
+  // aplikasi Studio, dan pilihan tutup diingat 7 hari.
+  const [appBannerVisible, setAppBannerVisible] = useState(() =>
+    shouldShowAppBanner(
+      navigator.userAgent,
+      readAppBannerDismissedAt(window.localStorage),
+    ));
+  const appBannerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!appBannerVisible) return undefined;
+    return animateBannerEnter(appBannerRef.current);
+  }, [appBannerVisible]);
+
+  function dismissAppBanner() {
+    writeAppBannerDismissedAt(window.localStorage);
+    setAppBannerVisible(false);
+  }
+
+  function appDownloadBanner() {
+    if (!appBannerVisible) return null;
+    return (
+      <div ref={appBannerRef} role="region" aria-label="Unduh aplikasi Android"
+        className="glass mx-3 mt-3 flex flex-wrap items-center gap-3 p-3 sm:mx-4">
+        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-violet to-magenta font-black text-white">
+          N7
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-extrabold leading-snug">Download Aplikasi Android</p>
+          <p className="text-xs leading-snug text-sub">
+            Minimal Android 8.0 ke atas · ±4,8 MB
+          </p>
+        </div>
+        <button type="button" className="icon-btn shrink-0" aria-label="Tutup banner aplikasi"
+          onClick={dismissAppBanner}>
+          <X size={16} />
+        </button>
+        <a href={APK_DOWNLOAD_URL} download="Nayo7See-AI-Studio.apk"
+          className="btn-primary w-full justify-center !py-2.5 text-sm">
+          <Download size={15} /> Download APK
+        </a>
+      </div>
+    );
+  }
 
   // Animasi GSAP: hanya saat halaman benar-benar berganti. Dependency
   // sengaja [page] saja agar refresh data berkala tidak mengulang animasi.
@@ -3125,7 +3173,9 @@ export default function App() {
 
   if (supabaseConfigured && !authEmail && !authGateDismissed) {
     return (
-      <div className="flex min-h-full items-center justify-center p-4">
+      <div className="flex min-h-full flex-col">
+        {appDownloadBanner()}
+        <div className="flex flex-1 items-center justify-center p-4">
         <section className="glass w-full max-w-md p-7">
           <div className="mb-1 flex items-center gap-3">
             <span className="bg-gradient-to-r from-magenta to-violet bg-clip-text text-4xl font-black text-transparent">N7</span>
@@ -3158,6 +3208,7 @@ export default function App() {
           {authMessage && <p className="mt-3 rounded-2xl bg-peach p-3 text-sm font-bold">{authMessage}</p>}
           <div className="mt-5 border-t border-line/50 pt-4">{legalFooter()}</div>
         </section>
+        </div>
         {legalModal()}
       </div>
     );
@@ -3370,6 +3421,8 @@ export default function App() {
             {state.settings.displayName.slice(0, 1).toUpperCase()}
           </span>
         </header>
+
+        {appDownloadBanner()}
 
         <main className="mx-auto max-w-[1500px] p-4 pb-10">
           <div key={page} ref={pageWrapRef}>
