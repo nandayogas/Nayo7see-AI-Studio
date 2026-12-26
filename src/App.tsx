@@ -19,6 +19,10 @@ import { diffLines, diffStats } from './lib/diff';
 import { downloadBlob, exportProjectZip, importProjectZip } from './lib/zip';
 import { supabase, supabaseConfigured } from './lib/supabase';
 import { googleLoginErrorMessage, googleRedirectTo, oauthCallbackError } from './lib/auth';
+import {
+  applyCloudFileEvent, applyCloudProjectEvent, cloudIdOf, diffProjects,
+  mergeCloudProjects, projectSignature, type CloudFileRow, type CloudProjectRow,
+} from './lib/sync';
 
 const NAV: { page: Page; label: string; icon: typeof LayoutDashboard }[] = [
   { page: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -75,6 +79,8 @@ export default function App() {
   const [diffTarget, setDiffTarget] = useState<{ path: string; before: string; after: string; label: string } | null>(null);
   const [conflict, setConflict] = useState<{ path: string; content: string; revision: number } | null>(null);
   const [authEmail, setAuthEmail] = useState<string | null>(null);
+  const [authUserId, setAuthUserId] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
   const [authGateDismissed, setAuthGateDismissed] = useState(false);
   const [authForm, setAuthForm] = useState({ email: '', password: '' });
   const [authMessage, setAuthMessage] = useState('');
@@ -125,6 +131,15 @@ export default function App() {
   const [taskForm, setTaskForm] = useState({ title: '', instruction: '' });
   const [checkpointForm, setCheckpointForm] = useState({ title: '', pendingWork: '', resumeInstructions: '' });
   const editorActions = useRef<EditorActions | null>(null);
+  // Sinkronisasi cloud: tanda tangan terakhir yang sudah ada di cloud per
+  // project lokal, snapshot project sebelumnya, dan penjaga anti-loop.
+  const lastPushedRef = useRef<Map<string, string>>(new Map());
+  const prevProjectsRef = useRef<Project[]>([]);
+  const syncBusyRef = useRef(false);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const buffersRef = useRef(buffers);
+  buffersRef.current = buffers;
   const previewFrame = useRef<HTMLIFrameElement>(null);
   const importInput = useRef<HTMLInputElement>(null);
 
@@ -161,6 +176,158 @@ export default function App() {
     }));
   }, [update]);
 
+  // ---- sinkronisasi cloud: muat saat login, unggah lokal, dorong perubahan ----
+  const uploadProject = useCallback(async (projectToUpload: Project, userId: string): Promise<Project> => {
+    if (!supabase) return projectToUpload;
+    const existingCloudId = cloudIdOf(projectToUpload);
+    let cloudId = existingCloudId;
+    if (cloudId) {
+      const { error } = await supabase.from('projects').update({
+        name: projectToUpload.name, description: projectToUpload.description,
+        updated_at: new Date(projectToUpload.updatedAt).toISOString(),
+        last_opened_at: new Date(projectToUpload.lastOpenedAt).toISOString(),
+      }).eq('id', cloudId).eq('owner_id', userId);
+      if (error) throw new Error(error.message);
+    } else {
+      const { data, error } = await supabase.from('projects').insert({
+        owner_id: userId, name: projectToUpload.name, description: projectToUpload.description,
+      }).select('id').single();
+      if (error || !data) throw new Error(error?.message ?? 'Gagal membuat project cloud.');
+      cloudId = (data as { id: string }).id;
+    }
+    if (projectToUpload.files.length > 0) {
+      const { error } = await supabase.from('project_files').upsert(
+        projectToUpload.files.map((f) => ({
+          project_id: cloudId, owner_id: userId, path: f.path,
+          content: f.content, revision: f.revision,
+          updated_at: new Date(f.updatedAt).toISOString(),
+        })),
+        { onConflict: 'project_id,path' },
+      );
+      if (error) throw new Error(error.message);
+    }
+    // Hapus file cloud yang sudah dihapus lokal (hanya yang pernah kita kenal,
+    // agar file baru dari Claude yang belum termuat tidak ikut terhapus).
+    const knownPaths = prevProjectsRef.current.find((p) => p.id === projectToUpload.id)
+      ?.files.map((f) => f.path) ?? [];
+    const removedPaths = knownPaths.filter(
+      (path) => !projectToUpload.files.some((f) => f.path === path),
+    );
+    if (removedPaths.length > 0) {
+      await supabase.from('project_files').delete()
+        .eq('project_id', cloudId).eq('owner_id', userId).in('path', removedPaths);
+    }
+    return { ...projectToUpload, cloudId };
+  }, []);
+
+  const syncFromCloud = useCallback(async (userId: string) => {
+    if (!supabase || syncBusyRef.current) return;
+    syncBusyRef.current = true;
+    setSyncing(true);
+    try {
+      const [projectsRes, filesRes] = await Promise.all([
+        supabase.from('projects').select('*').eq('owner_id', userId)
+          .order('updated_at', { ascending: false }),
+        supabase.from('project_files').select('*').eq('owner_id', userId),
+      ]);
+      if (projectsRes.error) throw new Error(projectsRes.error.message);
+      if (filesRes.error) throw new Error(filesRes.error.message);
+      const local = stateRef.current.projects;
+      const { projects: merged, toUpload } = mergeCloudProjects(
+        local,
+        (projectsRes.data ?? []) as CloudProjectRow[],
+        (filesRes.data ?? []) as CloudFileRow[],
+      );
+      const uploadIds = new Set(toUpload.map((p) => p.id));
+      // Yang sudah sama dengan cloud tidak perlu didorong lagi.
+      merged.forEach((p) => {
+        if (!uploadIds.has(p.id)) lastPushedRef.current.set(p.id, projectSignature(p));
+      });
+      update((s) => ({
+        ...s,
+        projects: merged,
+        activeProjectId: merged.some((p) => p.id === s.activeProjectId)
+          ? s.activeProjectId : (merged[0]?.id ?? null),
+      }));
+      prevProjectsRef.current = merged;
+      for (const item of toUpload) {
+        const uploaded = await uploadProject(item, userId);
+        lastPushedRef.current.set(item.id, projectSignature(uploaded));
+        if (uploaded.cloudId !== item.cloudId) {
+          update((s) => ({
+            ...s,
+            projects: s.projects.map((p) => (p.id === item.id ? { ...p, cloudId: uploaded.cloudId } : p)),
+          }));
+        }
+      }
+      if (toUpload.length > 0) {
+        log('success', `Sinkronisasi selesai: ${merged.length} project, ${toUpload.length} terunggah.`);
+      }
+    } catch (error) {
+      log('error', `Sinkronisasi gagal: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      syncBusyRef.current = false;
+      setSyncing(false);
+    }
+  }, [log, update, uploadProject]);
+
+  // Login -> muat cloud + unggah lokal. Logout -> data lokal tetap utuh.
+  useEffect(() => {
+    if (!authUserId) {
+      lastPushedRef.current = new Map();
+      return;
+    }
+    prevProjectsRef.current = stateRef.current.projects;
+    void syncFromCloud(authUserId);
+    // Cadangan bila realtime tabel projects belum aktif di database user:
+    // segarkan saat tab kembali fokus dan berkala tiap 30 detik.
+    const onFocus = () => { void syncFromCloud(authUserId); };
+    const timer = setInterval(onFocus, 30_000);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authUserId]);
+
+  // Perubahan lokal saat login -> dorong ke cloud (debounce, hormati revision
+  // karena signature memuat revision + isi file).
+  useEffect(() => {
+    if (!authUserId || !supabase) {
+      prevProjectsRef.current = state.projects;
+      return;
+    }
+    const prev = prevProjectsRef.current;
+    const { changed, deletedCloudIds } = diffProjects(prev, state.projects, lastPushedRef.current);
+    prevProjectsRef.current = state.projects;
+    if (changed.length === 0 && deletedCloudIds.length === 0) return;
+    const client = supabase;
+    const timer = setTimeout(() => {
+      void (async () => {
+        for (const cloudId of deletedCloudIds) {
+          await client.from('projects').delete().eq('id', cloudId).eq('owner_id', authUserId);
+        }
+        for (const item of changed) {
+          try {
+            const uploaded = await uploadProject(item, authUserId);
+            lastPushedRef.current.set(item.id, projectSignature(uploaded));
+            if (uploaded.cloudId !== item.cloudId) {
+              update((s) => ({
+                ...s,
+                projects: s.projects.map((p) => (p.id === item.id ? { ...p, cloudId: uploaded.cloudId } : p)),
+              }));
+            }
+          } catch (error) {
+            log('error', `Gagal menyinkronkan ${item.name}: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+      })();
+    }, 800);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.projects, authUserId]);
+
   // ---- tema Dark (ungu neon) / Light (putih polos), persisten di settings + localStorage ----
   useEffect(() => {
     document.documentElement.dataset.theme = state.settings.theme;
@@ -187,9 +354,13 @@ export default function App() {
       if (url.hash.includes('error=')) url.hash = '';
       window.history.replaceState(null, '', url.toString());
     }
-    void supabase.auth.getSession().then(({ data }) => setAuthEmail(data.session?.user.email ?? null));
+    void supabase.auth.getSession().then(({ data }) => {
+      setAuthEmail(data.session?.user.email ?? null);
+      setAuthUserId(data.session?.user.id ?? null);
+    });
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       setAuthEmail(session?.user.email ?? null);
+      setAuthUserId(session?.user.id ?? null);
       if (event === 'SIGNED_IN' && session?.user.app_metadata?.provider === 'google') {
         setAuthMessage('Login Google berhasil.');
         log('success', `Login Google berhasil: ${session.user.email ?? ''}`);
@@ -199,44 +370,77 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ---- realtime: MCP writes land here when Supabase is configured ----
+  // ---- realtime: tulisan MCP/Claude masuk ke UI tanpa refresh ----
   useEffect(() => {
-    if (!supabase || !authEmail) return;
-    const channel = supabase
+    if (!supabase || !authUserId) return;
+    const client = supabase;
+    const dirtyMap = () => {
+      const map = new Map<string, Set<string>>();
+      const active = stateRef.current.projects.find(
+        (p) => p.id === stateRef.current.activeProjectId,
+      );
+      if (active) {
+        const dirty = new Set(Object.entries(buffersRef.current)
+          .filter(([path, content]) => active.files.find((f) => f.path === path)?.content !== content)
+          .map(([path]) => path));
+        map.set(active.id, dirty);
+      }
+      return map;
+    };
+    const channel = client
       .channel('nayo7see-workspace')
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'workspace_events' }, (payload) => {
-        const row = payload.new as { event_type: string; payload: { title?: string; detail?: string } };
+        const row = payload.new as { project_id?: string; event_type: string; payload: { title?: string; detail?: string } };
+        const owner = stateRef.current.projects.find((p) => cloudIdOf(p) === row.project_id);
         addActivity({
-          projectId: project?.id ?? null, kind: row.event_type,
+          projectId: owner?.id ?? null, kind: row.event_type,
           title: row.payload?.title ?? row.event_type, detail: row.payload?.detail ?? '', status: 'ok',
         });
-        log('info', `Realtime event: ${row.event_type}`);
       })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'project_files' }, (payload) => {
-        const row = payload.new as { path: string; content: string; revision: number };
-        if (!project) return;
-        const local = project.files.find((f) => f.path === row.path);
-        if (!local || local.content === row.content) return;
-        if (dirtyPaths.has(row.path)) {
-          setConflict({ path: row.path, content: row.content, revision: row.revision });
-          log('warn', `Konflik revisi pada ${row.path}: perubahan MCP masuk saat buffer lokal belum tersimpan.`);
-        } else {
-          update((s) => ({
-            ...s,
-            projects: s.projects.map((p) => p.id !== project.id ? p : {
-              ...p, updatedAt: Date.now(),
-              files: p.files.map((f) => f.path === row.path
-                ? { ...f, content: row.content, revision: row.revision, updatedAt: Date.now() } : f),
-            }),
-          }));
-          log('success', `${row.path} diperbarui dari MCP (revision ${row.revision}). Preview rebuild otomatis.`);
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, (payload) => {
+        const row = (payload.eventType === 'DELETE' ? payload.old : payload.new) as CloudProjectRow;
+        if (!row?.id) return;
+        update((s) => {
+          const projects = applyCloudProjectEvent(s.projects, payload.eventType, row);
+          projects.forEach((p) => {
+            if (cloudIdOf(p) === row.id) lastPushedRef.current.set(p.id, projectSignature(p));
+          });
+          return { ...s, projects };
+        });
+        if (payload.eventType === 'INSERT') {
+          // File project baru menyusul: muat ulang snapshot agar explorer lengkap.
+          void syncFromCloud(authUserId);
+          log('success', `Project baru masuk: ${row.name ?? ''}`);
+        }
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'project_files' }, (payload) => {
+        const row = (payload.eventType === 'DELETE' ? payload.old : payload.new) as CloudFileRow;
+        if (!row?.project_id || !row?.path) return;
+        const result = applyCloudFileEvent(
+          stateRef.current.projects, payload.eventType, row, dirtyMap(),
+        );
+        if (result.conflict) {
+          setConflict({
+            path: result.conflict.path, content: result.conflict.content,
+            revision: result.conflict.revision,
+          });
+          log('warn', `Konflik revisi pada ${result.conflict.path}: perubahan masuk saat buffer lokal belum tersimpan.`);
+          return;
+        }
+        if (result.projects !== stateRef.current.projects) {
+          result.projects.forEach((p) => {
+            if (cloudIdOf(p) === row.project_id) {
+              lastPushedRef.current.set(p.id, projectSignature(p));
+            }
+          });
+          update((s) => ({ ...s, projects: result.projects }));
+          log('success', `${row.path} diperbarui. Preview rebuild otomatis.`);
         }
       })
       .subscribe();
-    const client = supabase;
     return () => { void client.removeChannel(channel); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authEmail, project?.id]);
+  }, [authUserId]);
 
   useEffect(() => {
     const onOnline = () => setOnline(true);
@@ -792,6 +996,7 @@ export default function App() {
       <div className="glass p-5">
         <div className="mb-4 flex flex-wrap items-center gap-3">
           <h3 className="text-lg font-extrabold">My Projects</h3>
+          {syncing && <span className="chip bg-white/60 text-sub">Menyinkronkan…</span>}
           <div className="relative ml-auto w-full sm:w-64">
             <Search size={16} className="absolute left-3 top-3 text-sub" />
             <input className="input !pl-9" placeholder="Cari project…" value={projectQuery}
@@ -815,7 +1020,10 @@ export default function App() {
                   <h4 className="font-extrabold">{p.name}</h4>
                   <p className="text-xs text-sub">{p.description || 'Tanpa deskripsi'}</p>
                 </div>
-                {p.id === project?.id && <span className="chip bg-ok/15 text-ok">Aktif</span>}
+                <span className="flex shrink-0 flex-col items-end gap-1">
+                  {p.id === project?.id && <span className="chip bg-ok/15 text-ok">Aktif</span>}
+                  <span className="chip bg-white/60 text-sub">{cloudIdOf(p) ? 'Cloud' : 'Lokal'}</span>
+                </span>
               </div>
               <p className="mt-3 text-xs text-sub">
                 {p.files.length} file · dibuat {fmtTime(p.createdAt)} · diubah {fmtTime(p.updatedAt)}
@@ -830,7 +1038,7 @@ export default function App() {
                 }}><Pencil size={16} /></button>
                 <button className="icon-btn" title="Duplikat" onClick={() => {
                   const copy: Project = {
-                    ...p, id: uid(), name: `${p.name} (copy)`, createdAt: Date.now(), updatedAt: Date.now(),
+                    ...p, id: uid(), cloudId: null, name: `${p.name} (copy)`, createdAt: Date.now(), updatedAt: Date.now(),
                     files: p.files.map((f) => ({ ...f, id: uid() })),
                   };
                   update((s) => ({ ...s, projects: [copy, ...s.projects] }));

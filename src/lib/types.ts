@@ -22,6 +22,8 @@ export interface FileVersion {
 
 export interface Project {
   id: string;
+  /** UUID baris cloud setelah tersinkron; null/undefined = masih lokal. */
+  cloudId?: string | null;
   name: string;
   description: string;
   files: ProjectFile[];

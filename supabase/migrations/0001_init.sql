@@ -179,3 +179,4 @@ create policy "own build logs" on public.build_logs
 alter publication supabase_realtime add table public.workspace_events;
 alter publication supabase_realtime add table public.task_activities;
 alter publication supabase_realtime add table public.project_files;
+alter publication supabase_realtime add table public.projects;

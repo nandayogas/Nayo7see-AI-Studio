@@ -6,7 +6,7 @@
    project_file_versions, mcp_connections, coding_tasks, task_activities,
    task_checkpoints, workspace_events, build_jobs, build_logs), index,
    Row Level Security untuk semua tabel user, dan menambahkan
-   workspace_events/task_activities/project_files ke publication realtime.
+   workspace_events/task_activities/project_files/projects ke publication realtime. Project yang sudah menjalankan 0001 versi lama: jalankan juga `supabase/migrations/0002_realtime_projects.sql` sekali agar project baru dari MCP muncul seketika (tanpa itu tetap muncul lewat sinkronisasi berkala).
    Alternatif CLI: `supabase link --project-ref <ref>` lalu `supabase db push`.
 3. **Authentication → Providers**: aktifkan Email. Untuk pemakaian pribadi,
    matikan "Confirm email" bila ingin login langsung setelah sign up, atau
