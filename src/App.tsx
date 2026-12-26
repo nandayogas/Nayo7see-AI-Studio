@@ -46,6 +46,9 @@ import {
 } from './lib/checkpoint';
 import { mcpEndpointFor } from './lib/mcp';
 import {
+  animateDrawerItems, animateModalEnter, animatePageEnter, animateStatusDots,
+} from './lib/anim';
+import {
   filesSignature, githubApiCall, githubProjectOptions,
   resolveGithubSelectedProject, type GithubConnectionStatus,
   type GithubDeployOutcome, type GithubLinkStatus, type GithubRepo,
@@ -138,6 +141,29 @@ export default function App() {
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
   const [selectedFolder, setSelectedFolder] = useState('');
   const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
+  const pageWrapRef = useRef<HTMLDivElement | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  // Animasi GSAP: hanya saat halaman benar-benar berganti. Dependency
+  // sengaja [page] saja agar refresh data berkala tidak mengulang animasi.
+  useEffect(() => animatePageEnter(pageWrapRef.current, page), [page]);
+
+  // Drawer hamburger: item menu masuk berurutan saat drawer dibuka.
+  useEffect(() => {
+    if (!sidebarOpen) return undefined;
+    return animateDrawerItems(sidebarRef.current);
+  }, [sidebarOpen]);
+
+  // Modal/popover muncul halus setiap kali dibuka.
+  useEffect(() => {
+    if (!legalPage && !planOpen && !searchOpen && !diffTarget && !bellOpen) return undefined;
+    const el = document.querySelector<HTMLElement>('.anim-modal');
+    return animateModalEnter(el);
+  }, [legalPage, planOpen, searchOpen, diffTarget, bellOpen]);
+
+  // Denyut lembut titik status selama aplikasi hidup.
+  useEffect(() => animateStatusDots(rootRef.current), []);
 
   function legalFooter() {
     return (
@@ -155,7 +181,7 @@ export default function App() {
     const privacy = legalPage === 'privacy';
     return (
       <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/45 p-4" onClick={() => setLegalPage(null)}>
-        <section className="glass max-h-[85vh] w-full max-w-2xl overflow-y-auto p-6" onClick={(e) => e.stopPropagation()}>
+        <section className="anim-modal glass max-h-[85vh] w-full max-w-2xl overflow-y-auto p-6" onClick={(e) => e.stopPropagation()}>
           <div className="mb-4 flex items-center justify-between gap-3">
             <h2 className="text-lg font-extrabold">{privacy ? 'Privacy Policy' : 'Terms of Service'}</h2>
             <button type="button" className="icon-btn" aria-label="Tutup" onClick={() => setLegalPage(null)}><X size={16} /></button>
@@ -1882,7 +1908,7 @@ export default function App() {
             ['Akun', authEmail ? 'Terhubung' : 'Belum terhubung'],
             ['Sinkronisasi', syncing ? 'Menyinkronkan…' : lastSyncAt ? fmtTime(lastSyncAt) : 'Otomatis'],
           ].map(([label, value]) => (
-            <div key={String(label)} className="glass p-5">
+            <div key={String(label)} data-anim-card className="glass p-5">
               <p className="text-xs font-bold uppercase tracking-wide text-sub">{label}</p>
               <p className="mt-1 text-2xl font-extrabold">{value}</p>
             </div>
@@ -1959,7 +1985,7 @@ export default function App() {
         {sortedProjects.length === 0 && <p className="py-10 text-center text-sub">Tidak ada project yang cocok.</p>}
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {sortedProjects.map((p) => (
-            <article key={p.id} className="glass-soft p-4">
+            <article key={p.id} data-anim-card className="glass-soft p-4">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h4 className="font-extrabold">{p.name}</h4>
@@ -3150,7 +3176,7 @@ export default function App() {
     ];
     return (
       <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/45 p-4" onClick={() => setPlanOpen(false)}>
-        <section className="glass max-h-[88vh] w-full max-w-2xl overflow-y-auto p-6" onClick={(e) => e.stopPropagation()}>
+        <section className="anim-modal glass max-h-[88vh] w-full max-w-2xl overflow-y-auto p-6" onClick={(e) => e.stopPropagation()}>
           <div className="mb-1 flex items-center justify-between gap-3">
             <h2 className="flex items-center gap-2 text-lg font-extrabold">
               <Crown size={20} className="text-warn" /> Nayo7See Pro
@@ -3225,14 +3251,14 @@ export default function App() {
   const diffCount = diffStats(diff);
 
   return (
-    <div className="min-h-full">
+    <div className="min-h-full" ref={rootRef}>
       <input ref={importInput} type="file" accept=".zip" className="hidden"
         onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleImport(f); e.target.value = ''; }} />
 
       {/* Sidebar */}
       <div className={`fixed inset-0 z-40 bg-black/30 lg:hidden ${sidebarOpen ? '' : 'pointer-events-none opacity-0'}`}
         onClick={() => setSidebarOpen(false)} />
-      <aside className={`fixed inset-y-0 left-0 z-50 flex w-72 flex-col gap-1 overflow-y-auto border-r border-line/60 bg-cream/95 p-4 backdrop-blur transition-transform lg:translate-x-0 ${sidebarOpen ? '' : '-translate-x-full'}`}>
+      <aside ref={sidebarRef} className={`fixed inset-y-0 left-0 z-50 flex w-72 flex-col gap-1 overflow-y-auto border-r border-line/60 bg-cream/95 p-4 backdrop-blur transition-transform lg:translate-x-0 ${sidebarOpen ? '' : '-translate-x-full'}`}>
         <div className="mb-4 flex items-center gap-3 px-1">
           <span className="bg-gradient-to-r from-magenta to-violet bg-clip-text text-4xl font-black text-transparent">N7</span>
           <div>
@@ -3248,7 +3274,7 @@ export default function App() {
             {p === 'github' && (
               <span className={`chip ml-auto ${ghConnection ? 'bg-ok/15 text-ok' : 'bg-warn/20 text-[#9a6a14]'}`}
                 title={ghConnection ? `Terhubung · ${ghConnection.github_login}` : 'Belum terhubung'}>
-                <span className={`h-2 w-2 rounded-full ${ghConnection ? 'bg-ok' : 'bg-warn'}`} />
+                <span className={`anim-status-dot h-2 w-2 rounded-full ${ghConnection ? 'bg-ok' : 'bg-warn'}`} />
                 {ghConnection ? 'Terhubung' : 'Belum'}
               </span>
             )}
@@ -3258,7 +3284,7 @@ export default function App() {
           <div className="flex items-center justify-between font-bold">
             Claude Connector
             <span className={`chip ${claudeConnected ? 'bg-ok/15 text-ok' : 'bg-warn/20 text-[#9a6a14]'}`}>
-              <span className={`h-2 w-2 rounded-full ${claudeConnected ? 'bg-ok' : 'bg-warn'}`} />
+              <span className={`anim-status-dot h-2 w-2 rounded-full ${claudeConnected ? 'bg-ok' : 'bg-warn'}`} />
               {claudeConnected ? 'Online' : 'Lokal'}
             </span>
           </div>
@@ -3305,7 +3331,7 @@ export default function App() {
             <kbd className="hidden shrink-0 rounded-md bg-peach px-2 py-0.5 text-[11px] font-bold text-ink sm:block">Ctrl + K</kbd>
           </button>
           <span className={`chip !hidden shrink-0 md:!inline-flex ${online ? 'bg-ok/15 text-ok' : 'bg-err/15 text-err'}`}>
-            <span className={`h-2 w-2 rounded-full ${online ? 'bg-ok' : 'bg-err'}`} />
+            <span className={`anim-status-dot h-2 w-2 rounded-full ${online ? 'bg-ok' : 'bg-err'}`} />
             {online ? 'Online' : 'Offline'}
           </span>
           <button className="icon-btn" onClick={toggleTheme}
@@ -3323,7 +3349,7 @@ export default function App() {
               )}
             </button>
             {bellOpen && (
-              <div className="glass absolute right-0 top-12 z-50 w-80 p-3">
+              <div className="anim-modal glass absolute right-0 top-12 z-50 w-80 p-3">
                 <p className="mb-2 font-extrabold">Aktivitas Terakhir</p>
                 {state.activities.slice(0, 6).map((a) => (
                   <div key={a.id} className="flex gap-2 border-b border-line/40 py-2 text-sm last:border-0">
@@ -3346,6 +3372,7 @@ export default function App() {
         </header>
 
         <main className="mx-auto max-w-[1500px] p-4 pb-10">
+          <div key={page} ref={pageWrapRef}>
           {page === 'dashboard' && renderDashboard()}
           {page === 'projects' && renderProjects()}
           {page === 'workspace' && renderWorkspace()}
@@ -3355,6 +3382,7 @@ export default function App() {
           {page === 'history' && renderHistory()}
           {page === 'checkpoints' && renderCheckpoints()}
           {page === 'settings' && renderSettings()}
+          </div>
           <footer className="mt-8 space-y-2 border-t border-line/50 pt-4 text-xs text-sub">
             <div className="flex flex-wrap items-center gap-3">
               <span className="flex items-center gap-1.5"><CircleDot size={12} className="text-magenta" /> Nayo7See AI Studio v1.0.0</span>
@@ -3373,7 +3401,7 @@ export default function App() {
       {searchOpen && (
         <div className="fixed inset-0 z-[60] flex items-start justify-center bg-black/35 p-4 pt-24"
           onClick={() => setSearchOpen(false)}>
-          <div className="glass w-full max-w-lg p-4" onClick={(e) => e.stopPropagation()}>
+          <div className="anim-modal glass w-full max-w-lg p-4" onClick={(e) => e.stopPropagation()}>
             <input autoFocus className="input" placeholder="Cari project, file, atau halaman…"
               value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(e) => {
@@ -3397,7 +3425,7 @@ export default function App() {
       {diffTarget && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4"
           onClick={() => setDiffTarget(null)}>
-          <div className="glass flex max-h-[85vh] w-full max-w-3xl flex-col p-5" onClick={(e) => e.stopPropagation()}>
+          <div className="anim-modal glass flex max-h-[85vh] w-full max-w-3xl flex-col p-5" onClick={(e) => e.stopPropagation()}>
             <div className="mb-3 flex flex-wrap items-center gap-2">
               <GitCompareArrows className="text-accent" />
               <b className="font-mono">{diffTarget.path}</b>

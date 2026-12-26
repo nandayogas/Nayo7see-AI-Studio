@@ -208,3 +208,37 @@ html.touch-desktop select.min-w-64 {
 @media (prefers-reduced-motion: reduce) {
   .tree-item { animation: none; }
 }
+
+/* Hover terasa hidup tanpa berlebihan; transform saja agar tanpa
+   layout shift. Animasi masuk halaman/modal/drawer ditangani GSAP
+   (src/lib/anim.ts) dan mati saat prefers-reduced-motion. */
+.btn-primary, .btn-ghost, .btn-google, .icon-btn {
+  transition: transform .18s ease, filter .18s ease, background-color .18s ease, color .18s ease;
+}
+/* nav-item tanpa transition transform: GSAP menggerakkannya saat drawer. */
+.nav-item { transition: background-color .18s ease, color .18s ease; }
+.btn-primary:hover:not(:disabled), .btn-ghost:hover, .btn-google:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+.btn-primary:active:not(:disabled), .btn-ghost:active, .btn-google:active:not(:disabled),
+.icon-btn:active, .nav-item:active {
+  transform: scale(.97);
+}
+.icon-btn:hover { transform: translateY(-1px); }
+.nav-item:hover { transform: translateX(2px); }
+/* Tanpa transition transform di kartu: GSAP yang menggerakkan transform
+   saat stagger, transition CSS akan membuatnya tertinggal. Hover cukup
+   menaikkan bayangan. */
+[data-anim-card] { transition: box-shadow .22s ease; }
+[data-anim-card]:hover { box-shadow: var(--shadow-glass); }
+@media (prefers-reduced-motion: reduce) {
+  .btn-primary, .btn-ghost, .btn-google, .icon-btn, .nav-item, [data-anim-card] {
+    transition: none;
+  }
+  .btn-primary:hover, .btn-ghost:hover, .btn-google:hover, .icon-btn:hover,
+  .nav-item:hover, [data-anim-card]:hover,
+  .btn-primary:active, .btn-ghost:active, .btn-google:active,
+  .icon-btn:active, .nav-item:active {
+    transform: none;
+  }
+}
