@@ -5,7 +5,7 @@ import {
   Maximize2, Monitor, Tablet, Smartphone, ChevronDown, FileCode2, FilePlus2, Download, Upload,
   CheckCircle2, AlertTriangle, Info, XCircle, Crown, Sparkles, KeyRound, ShieldCheck, LogOut,
   ArrowLeft, Pencil, Files, GitCompareArrows, RotateCcw, TerminalSquare, Activity, CircleDot, Sun, Moon,
-  Folder, FolderOpen, FolderPlus, FolderInput, ChevronRight,
+  Folder, FolderOpen, FolderPlus, FolderInput, ChevronRight, Check, Lock, Github, Rocket, Unlink,
 } from 'lucide-react';
 import CodeEditor, { type AiTypingRequest, type EditorActions } from './components/CodeEditor';
 import type {
@@ -35,6 +35,16 @@ import {
   normalizePath, parentFolder, remapFolderPath, renameFileInFiles, renameFolderInFiles,
   GITKEEP, type PathRemapResult, type TreeNode,
 } from './lib/tree';
+import {
+  FREE_PLAN, FREE_PROJECT_LIMIT, canCreateProject,
+  isPro, planBadgeLabel, planFromAccountCreatedAt, planFromClaimResponse,
+  type ClaimTrialResponse, type PlanStatus,
+} from './lib/plan';
+import { deviceFingerprintHash } from './lib/device';
+import {
+  filesSignature, githubApiCall, type GithubConnectionStatus,
+  type GithubDeployOutcome, type GithubLinkStatus, type GithubRepo,
+} from './lib/github';
 
 const NAV: { page: Page; label: string; icon: typeof LayoutDashboard }[] = [
   { page: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -96,6 +106,18 @@ export default function App() {
   const [conflict, setConflict] = useState<{ path: string; content: string; revision: number } | null>(null);
   const [authEmail, setAuthEmail] = useState<string | null>(null);
   const [authUserId, setAuthUserId] = useState<string | null>(null);
+  const [authCreatedAt, setAuthCreatedAt] = useState<number | null>(null);
+  const [plan, setPlan] = useState<PlanStatus>(FREE_PLAN);
+  const [planOpen, setPlanOpen] = useState(false);
+  const [ghConnection, setGhConnection] = useState<GithubConnectionStatus | null>(null);
+  const [ghLinks, setGhLinks] = useState<GithubLinkStatus[]>([]);
+  const [ghRepos, setGhRepos] = useState<GithubRepo[]>([]);
+  const [ghTokenInput, setGhTokenInput] = useState('');
+  const [ghRepoChoice, setGhRepoChoice] = useState('');
+  const [ghBranch, setGhBranch] = useState('main');
+  const [ghBusy, setGhBusy] = useState(false);
+  const [ghMessage, setGhMessage] = useState<string | null>(null);
+  const ghAutoAttemptRef = useRef<Map<string, string>>(new Map());
   const [syncing, setSyncing] = useState(false);
   const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
   const [aiTyping, setAiTyping] = useState<AiTypingRequest | null>(null);
@@ -134,6 +156,7 @@ export default function App() {
               <p>Kami mengumpulkan data akun dan konten workspace yang kamu buat untuk menyediakan layanan Nayo7See AI Studio, termasuk sinkronisasi, keamanan, dan dukungan.</p>
               <p><b className="text-ink">Kepemilikan konten.</b> Project, file, dan konten yang kamu buat tetap milik kamu. Kami hanya memprosesnya sejauh diperlukan untuk menjalankan layanan.</p>
               <p><b className="text-ink">Keamanan.</b> Kami menerapkan langkah teknis yang wajar untuk melindungi data, namun tidak ada sistem yang sepenuhnya bebas risiko.</p>
+              <p><b className="text-ink">Trial dan device.</b> Untuk mencegah penyalahgunaan trial gratis, kami menyimpan hash satu arah (SHA-256) dari sinyal umum browser dan device kamu, seperti jenis browser, bahasa, zona waktu, dan resolusi layar. Data mentah sinyal tersebut tidak disimpan, dan hash ini tidak dipakai untuk melacak aktivitasmu di layanan lain.</p>
               <p><b className="text-ink">Kontak.</b> Untuk pertanyaan privasi atau permintaan terkait data, hubungi pemilik layanan melalui kanal resmi Nayo7See.</p>
             </>) : (<>
               <p>Dengan menggunakan Nayo7See AI Studio, kamu menyetujui ketentuan ini. Gunakan layanan secara sah dan jangan menyalahgunakan, mengganggu, atau mencoba mengakses akun dan data pengguna lain tanpa izin.</p>
@@ -544,10 +567,14 @@ export default function App() {
     void supabase.auth.getSession().then(({ data }) => {
       setAuthEmail(data.session?.user.email ?? null);
       setAuthUserId(data.session?.user.id ?? null);
+      setAuthCreatedAt(data.session?.user.created_at
+        ? Date.parse(data.session.user.created_at) : null);
     });
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       setAuthEmail(session?.user.email ?? null);
       setAuthUserId(session?.user.id ?? null);
+      setAuthCreatedAt(session?.user.created_at
+        ? Date.parse(session.user.created_at) : null);
       if (event === 'SIGNED_IN' && session?.user.app_metadata?.provider === 'google') {
         setAuthMessage('Login Google berhasil.');
         log('success', `Login Google berhasil: ${session.user.email ?? ''}`);
@@ -556,6 +583,131 @@ export default function App() {
     return () => sub.subscription.unsubscribe();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+
+  // ---- paket & trial: akun baru trial Pro 3 hari, sekali per device ----
+  // Keputusan final dari server (RPC claim_trial). Tanpa akun = Gratis.
+  // Bila RPC belum tersedia (migration 0004 belum dijalankan), tampilan
+  // memakai hitungan dari tanggal akun dibuat dan dicatat di console.
+  const claimedForRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!supabase || !authUserId) {
+      claimedForRef.current = null;
+      setPlan(FREE_PLAN);
+      return;
+    }
+    if (claimedForRef.current === authUserId) return;
+    claimedForRef.current = authUserId;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const deviceHash = await deviceFingerprintHash();
+        const { data, error } = await supabase.rpc('claim_trial', {
+          p_device_hash: deviceHash,
+        });
+        if (cancelled) return;
+        if (error) throw error;
+        const next = planFromClaimResponse(data as ClaimTrialResponse, Date.now());
+        setPlan(next);
+        if (next.tier === 'trial') {
+          log('success', `Trial Pro aktif, ${next.trialDaysLeft} hari lagi.`);
+        } else if (next.deviceBlocked) {
+          log('warn', 'Trial di device ini sudah pernah dipakai. Paket kamu Gratis.');
+        }
+      } catch {
+        if (cancelled) return;
+        setPlan(planFromAccountCreatedAt(authCreatedAt, Date.now()));
+        log('warn', 'Status trial belum terverifikasi server.');
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authUserId]);
+
+
+  // Hitung mundur trial diperbarui berkala agar badge turun ke Gratis
+  // tepat saat masa trial habis, tanpa refresh halaman.
+  useEffect(() => {
+    if (plan.tier !== 'trial' || !plan.trialEndsAt) return;
+    const timer = window.setInterval(() => {
+      setPlan((prev) => {
+        if (prev.tier !== 'trial' || !prev.trialEndsAt) return prev;
+        const left = Math.ceil((prev.trialEndsAt - Date.now()) / (24 * 3600 * 1000));
+        if (left <= 0) {
+          log('info', 'Masa trial Pro selesai. Paket kamu kembali Gratis, data tetap aman.');
+          return { ...FREE_PLAN, verified: prev.verified };
+        }
+        return left === prev.trialDaysLeft ? prev : { ...prev, trialDaysLeft: left };
+      });
+    }, 60_000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plan.tier, plan.trialEndsAt]);
+
+
+  // ---- GitHub Auto Deploy ----
+  const ghCall = useCallback(async <T,>(action: string, payload: Record<string, unknown> = {}): Promise<T> => {
+    if (!supabase) throw new Error('Login diperlukan untuk GitHub Auto Deploy.');
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    if (!token) throw new Error('Login diperlukan untuk GitHub Auto Deploy.');
+    return githubApiCall<T>(token, action, payload);
+  }, []);
+
+  const refreshGithub = useCallback(async () => {
+    if (!authUserId) { setGhConnection(null); setGhLinks([]); return; }
+    try {
+      const data = await ghCall<{ connection: GithubConnectionStatus | null; links: GithubLinkStatus[] }>('status');
+      setGhConnection(data.connection);
+      setGhLinks(data.links);
+    } catch {
+      // Server/migration belum siap: panel menampilkan keadaan belum terhubung.
+    }
+  }, [authUserId, ghCall]);
+
+  useEffect(() => { void refreshGithub(); }, [refreshGithub]);
+
+  async function ghRun(work: () => Promise<string>) {
+    setGhBusy(true); setGhMessage(null);
+    try {
+      const message = await work();
+      setGhMessage(message);
+      log('success', message);
+      await refreshGithub();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setGhMessage(message);
+      log('error', `GitHub: ${message}`);
+    } finally { setGhBusy(false); }
+  }
+
+  // Auto deploy sisi klien: perubahan project terhubung (edit lokal maupun
+  // hasil sinkronisasi dari Claude) memicu commit, debounce 6 detik.
+  // Server melewati commit bila isi tidak berubah.
+  useEffect(() => {
+    if (!authUserId || ghLinks.length === 0) return;
+    const timers: number[] = [];
+    for (const link of ghLinks) {
+      if (!link.auto_deploy) continue;
+      const target = state.projects.find((item) => (item.cloudId ?? item.id) === link.project_id);
+      if (!target) continue;
+      const signature = filesSignature(target.files);
+      if (ghAutoAttemptRef.current.get(link.project_id) === signature) continue;
+      timers.push(window.setTimeout(() => {
+        ghAutoAttemptRef.current.set(link.project_id, signature);
+        void ghCall<{ deploy: GithubDeployOutcome }>('deploy', { projectId: link.project_id })
+          .then(({ deploy }) => {
+            if (deploy.status === 'committed') {
+              log('success', `GitHub Auto Deploy: commit ${deploy.commitSha?.slice(0, 7)} ke ${deploy.repoFullName}.`);
+              void refreshGithub();
+            }
+          })
+          .catch((error) => log('warn', `GitHub Auto Deploy gagal: ${error instanceof Error ? error.message : String(error)}`));
+      }, 6_000));
+    }
+    return () => timers.forEach((t) => window.clearTimeout(t));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.projects, ghLinks, authUserId]);
 
   // ---- realtime: tulisan MCP/Claude masuk ke UI tanpa refresh ----
   useEffect(() => {
@@ -870,7 +1022,16 @@ export default function App() {
     setPage('workspace');
   }
 
+  /** Batas project paket Gratis; project lama tetap bisa dibuka/diedit. */
+  function guardProjectLimit(): boolean {
+    if (canCreateProject(plan, state.projects.length)) return true;
+    log('warn', `Batas ${FREE_PROJECT_LIMIT} project paket Gratis tercapai.`);
+    setPlanOpen(true);
+    return false;
+  }
+
   function createProject() {
+    if (!guardProjectLimit()) return;
     const name = window.prompt('Nama project baru:', 'Project Baru');
     if (!name?.trim()) return;
     const created = makeProject(name.trim(), '');
@@ -883,6 +1044,7 @@ export default function App() {
   }
 
   async function handleImport(file: File) {
+    if (!guardProjectLimit()) return;
     try {
       const result = await importProjectZip(await file.arrayBuffer());
       const created: Project = {
@@ -1545,6 +1707,9 @@ export default function App() {
       <div className="glass p-5">
         <div className="mb-4 flex flex-wrap items-center gap-3">
           <h3 className="text-lg font-extrabold">My Projects</h3>
+          <span className="chip bg-white/60 text-sub">
+            {isPro(plan) ? `${state.projects.length} project · tanpa batas` : `${state.projects.length}/${FREE_PROJECT_LIMIT} project Gratis`}
+          </span>
           {syncing && <span className="chip bg-white/60 text-sub">Menyinkronkan…</span>}
           <div className="relative ml-auto w-full sm:w-64">
             <Search size={16} className="absolute left-3 top-3 text-sub" />
@@ -1586,6 +1751,7 @@ export default function App() {
                   }));
                 }}><Pencil size={16} /></button>
                 <button className="icon-btn" title="Duplikat" onClick={() => {
+                  if (!guardProjectLimit()) return;
                   const copy: Project = {
                     ...p, id: uid(), cloudId: null, name: `${p.name} (copy)`, createdAt: Date.now(), updatedAt: Date.now(),
                     files: p.files.map((f) => ({ ...f, id: uid() })),
@@ -2274,6 +2440,8 @@ export default function App() {
             Status akun: <b>{authEmail ? 'Terhubung' : 'Belum terhubung'}</b><br />
             Login: <b>{authEmail ?? 'belum login'}</b><br />
             Sinkronisasi: <b>{syncing ? 'Menyinkronkan…' : lastSyncAt ? `Terakhir ${fmtTime(lastSyncAt)}` : 'Otomatis'}</b><br />
+            Paket: <b>{planBadgeLabel(plan)}</b>
+            {plan.tier === 'trial' && plan.trialEndsAt ? ` (berakhir ${fmtTime(plan.trialEndsAt)})` : ''}<br />
             Storage lokal: <b>{fmtBytes(stats.storage)}</b>
           </p>
           {supabaseConfigured && !authEmail && (
@@ -2311,9 +2479,188 @@ export default function App() {
             <ShieldCheck size={18} className="mt-0.5 shrink-0 text-ok" />
             Kredensial kamu terlindungi. Token koneksi hanya disimpan dalam bentuk terenkripsi satu arah.
           </p>
-          <button className="btn-ghost" onClick={() => setPage('mcp')}><PlugZap size={16} /> Pengaturan MCP</button>
+          <div className="flex flex-wrap gap-2">
+            <button className="btn-ghost" onClick={() => setPlanOpen(true)}><Crown size={16} /> Paket &amp; Trial</button>
+            <button className="btn-ghost" onClick={() => setPage('mcp')}><PlugZap size={16} /> Pengaturan MCP</button>
+          </div>
         </section>
+        {renderGithubPanel()}
       </div>
+    );
+  }
+
+  function renderGithubPanel() {
+    const activeCloudId = project ? (project.cloudId ?? project.id) : null;
+    const link = ghLinks.find((item) => item.project_id === activeCloudId) ?? null;
+    return (
+      <section className="glass space-y-3 p-5 lg:col-span-2">
+        <h3 className="flex items-center gap-2 text-lg font-extrabold">
+          <Github size={20} /> GitHub Auto Deploy
+          <span className={`chip ${ghConnection ? 'bg-ok/15 text-ok' : 'bg-warn/20 text-[#9a6a14]'}`}>
+            {ghConnection ? `Terhubung · ${ghConnection.github_login}` : 'Belum terhubung'}
+          </span>
+        </h3>
+        <p className="text-sm text-sub">
+          Setiap perubahan project terhubung otomatis menjadi commit di repo GitHub kamu.
+          Bila repo itu terhubung ke Vercel, websitemu redeploy sendiri.
+        </p>
+        {!authEmail && (
+          <p className="rounded-2xl bg-peach p-3 text-sm font-bold">
+            Masuk dengan akun dulu untuk memakai GitHub Auto Deploy.
+          </p>
+        )}
+        {authEmail && !ghConnection && (
+          <div className="space-y-2">
+            <p className="text-sm text-sub">
+              Buat <b className="text-ink">fine-grained personal access token</b> di GitHub
+              (Settings → Developer settings → Fine-grained tokens) dengan izin minimal
+              <b className="text-ink"> Contents: Read and write</b> dan
+              <b className="text-ink"> Administration: Read and write</b> hanya untuk repo tujuan,
+              lalu tempel di sini. Token disimpan terenkripsi di server dan tidak pernah ditampilkan lagi.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <input className="input min-w-64 flex-1" type="password" autoComplete="off"
+                placeholder="github_pat_…" value={ghTokenInput}
+                onChange={(e) => setGhTokenInput(e.target.value)} />
+              <button className="btn-primary" disabled={ghBusy || ghTokenInput.trim().length < 20}
+                onClick={() => void ghRun(async () => {
+                  const data = await ghCall<{ connection: GithubConnectionStatus }>(
+                    'connect', { token: ghTokenInput.trim() });
+                  setGhTokenInput('');
+                  return `GitHub terhubung sebagai ${data.connection.github_login}.`;
+                })}>
+                <Github size={16} /> Hubungkan GitHub
+              </button>
+            </div>
+          </div>
+        )}
+        {authEmail && ghConnection && (
+          <div className="space-y-3">
+            <p className="text-sm text-sub">
+              Project aktif: <b className="text-ink">{project?.name ?? '—'}</b>
+              {link ? (
+                <> · Repo <a className="font-bold text-magenta underline" target="_blank" rel="noreferrer"
+                  href={`https://github.com/${link.repo_full_name}`}>{link.repo_full_name}</a>
+                  {' '}({link.branch})</>
+              ) : ' · belum terhubung ke repo'}
+            </p>
+            {link && (
+              <div className="glass-soft space-y-1 p-3 text-sm">
+                <p>Status: <b>{link.last_status === 'error' ? 'Error' : link.last_status === 'unchanged' ? 'Tidak ada perubahan' : link.last_commit_sha ? 'Ter-commit' : 'Menunggu deploy pertama'}</b>
+                  {link.last_commit_sha && (
+                    <> · Commit <a className="font-bold text-magenta underline" target="_blank" rel="noreferrer"
+                      href={`https://github.com/${link.repo_full_name}/commit/${link.last_commit_sha}`}>
+                      {link.last_commit_sha.slice(0, 7)}</a></>
+                  )}
+                  {link.last_deployed_at && <> · {fmtTime(Date.parse(link.last_deployed_at))}</>}
+                </p>
+                {link.last_error && <p className="font-bold text-err">{link.last_error}</p>}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <label className="flex items-center gap-2 text-sm font-bold">
+                    <input type="checkbox" checked={link.auto_deploy}
+                      onChange={(e) => void ghRun(async () => {
+                        await ghCall('setAuto', { projectId: link.project_id, autoDeploy: e.target.checked });
+                        return e.target.checked ? 'Auto deploy diaktifkan.' : 'Auto deploy dimatikan.';
+                      })} /> Auto deploy
+                  </label>
+                  <button className="btn-primary !py-2 text-sm" disabled={ghBusy}
+                    onClick={() => void ghRun(async () => {
+                      const { deploy } = await ghCall<{ deploy: GithubDeployOutcome }>(
+                        'deploy', { projectId: link.project_id });
+                      return deploy.status === 'unchanged'
+                        ? 'Tidak ada perubahan untuk di-commit.'
+                        : `Commit ${deploy.commitSha?.slice(0, 7)} terkirim ke ${deploy.repoFullName}.`;
+                    })}>
+                    <Rocket size={15} /> Deploy Sekarang
+                  </button>
+                  <button className="btn-ghost !py-2 text-sm" disabled={ghBusy}
+                    onClick={() => void ghRun(async () => {
+                      await ghCall('unlink', { projectId: link.project_id });
+                      return 'Project dilepas dari repo GitHub.';
+                    })}>
+                    <Unlink size={15} /> Lepas Repo
+                  </button>
+                </div>
+              </div>
+            )}
+            {!link && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-2">
+                  <button className="btn-ghost" disabled={ghBusy}
+                    onClick={() => void ghRun(async () => {
+                      const data = await ghCall<{ repos: GithubRepo[] }>('listRepos');
+                      setGhRepos(data.repos);
+                      if (data.repos[0]) {
+                        setGhRepoChoice(data.repos[0].fullName);
+                        setGhBranch(data.repos[0].defaultBranch || 'main');
+                      }
+                      return `${data.repos.length} repo ditemukan.`;
+                    })}>
+                    <RefreshCw size={15} /> Muat Repo Saya
+                  </button>
+                  <button className="btn-ghost" disabled={ghBusy}
+                    onClick={() => {
+                      const name = window.prompt('Nama repo baru:', (project?.name ?? 'project')
+                        .toLowerCase().replace(/[^a-z0-9_.-]+/g, '-'));
+                      if (!name?.trim()) return;
+                      void ghRun(async () => {
+                        const data = await ghCall<{ repo: GithubRepo }>(
+                          'createRepo', { name: name.trim(), private: true });
+                        setGhRepos((prev) => [data.repo, ...prev]);
+                        setGhRepoChoice(data.repo.fullName);
+                        setGhBranch(data.repo.defaultBranch || 'main');
+                        return `Repo ${data.repo.fullName} dibuat (private).`;
+                      });
+                    }}>
+                    <Plus size={15} /> Buat Repo Baru
+                  </button>
+                </div>
+                {ghRepos.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    <select className="input min-w-64 flex-1" value={ghRepoChoice}
+                      onChange={(e) => {
+                        setGhRepoChoice(e.target.value);
+                        const repo = ghRepos.find((r) => r.fullName === e.target.value);
+                        if (repo) setGhBranch(repo.defaultBranch || 'main');
+                      }}>
+                      {ghRepos.map((repo) => (
+                        <option key={repo.fullName} value={repo.fullName}>
+                          {repo.fullName}{repo.private ? ' (private)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <input className="input w-36" value={ghBranch} placeholder="branch"
+                      onChange={(e) => setGhBranch(e.target.value)} />
+                    <button className="btn-primary" disabled={ghBusy || !ghRepoChoice || !project}
+                      onClick={() => void ghRun(async () => {
+                        if (!project) throw new Error('Pilih project dulu.');
+                        const { deploy } = await ghCall<{ deploy: GithubDeployOutcome }>('link', {
+                          projectId: project.cloudId ?? project.id,
+                          repoFullName: ghRepoChoice, branch: ghBranch || 'main', autoDeploy: true,
+                        });
+                        return `Terhubung ke ${deploy.repoFullName}, commit pertama ${deploy.commitSha?.slice(0, 7) ?? ''} terkirim.`;
+                      })}>
+                      <Rocket size={15} /> Hubungkan &amp; Deploy
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            <button className="btn-ghost !py-2 text-sm" disabled={ghBusy}
+              onClick={() => {
+                if (!window.confirm('Putuskan GitHub? Semua link repo project akan dilepas.')) return;
+                void ghRun(async () => {
+                  await ghCall('disconnect');
+                  setGhRepos([]);
+                  return 'GitHub diputuskan.';
+                });
+              }}>
+              <Unlink size={15} /> Putuskan Akun GitHub
+            </button>
+          </div>
+        )}
+        {ghMessage && <p className="rounded-2xl bg-peach p-3 text-sm font-bold">{ghMessage}</p>}
+      </section>
     );
   }
 
@@ -2357,6 +2704,90 @@ export default function App() {
     );
   }
 
+
+  function planModal() {
+    if (!planOpen) return null;
+    const rows: [string, string, string][] = [
+      ['Project', `${FREE_PROJECT_LIMIT} project`, 'Tanpa batas'],
+      ['Riwayat versi & checkpoint', 'Dasar', 'Lebih lama'],
+      ['Token MCP', '1 token', 'Per AI + mode baca saja'],
+      ['GitHub Auto Deploy', '—', 'Termasuk'],
+      ['Export APK & standalone', 'Standar', 'Tanpa watermark'],
+      ['Dukungan', 'Komunitas', 'Prioritas'],
+    ];
+    return (
+      <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/45 p-4" onClick={() => setPlanOpen(false)}>
+        <section className="glass max-h-[88vh] w-full max-w-2xl overflow-y-auto p-6" onClick={(e) => e.stopPropagation()}>
+          <div className="mb-1 flex items-center justify-between gap-3">
+            <h2 className="flex items-center gap-2 text-lg font-extrabold">
+              <Crown size={20} className="text-warn" /> Nayo7See Pro
+            </h2>
+            <button type="button" className="icon-btn" aria-label="Tutup" onClick={() => setPlanOpen(false)}><X size={16} /></button>
+          </div>
+          <p className="text-sm text-sub">
+            Akun baru otomatis <b className="text-ink">trial Pro 3 hari</b>, tanpa kartu.
+            Setelah trial selesai paket kembali Gratis dan data kamu tetap aman.
+          </p>
+
+          <div className="glass-soft mt-4 flex flex-wrap items-center gap-2 p-3 text-sm">
+            <span className="font-bold">Paket kamu saat ini:</span>
+            <span className={`chip ${isPro(plan) ? 'bg-warn/20 text-[#9a6a14]' : 'bg-white/60 text-sub'}`}>
+              {planBadgeLabel(plan)}
+            </span>
+            {plan.tier === 'trial' && plan.trialEndsAt && (
+              <span className="text-sub">berakhir {fmtTime(plan.trialEndsAt)}</span>
+            )}
+            {!authEmail && <span className="text-sub">Masuk dengan akun untuk memulai trial.</span>}
+          </div>
+          {plan.deviceBlocked && (
+            <p className="mt-3 flex items-start gap-2 rounded-2xl bg-peach p-3 text-sm font-bold">
+              <Lock size={16} className="mt-0.5 shrink-0" />
+              Trial di device ini sudah pernah dipakai, jadi akun ini memakai paket Gratis.
+              Semua fitur dasar tetap bisa kamu gunakan.
+            </p>
+          )}
+
+          <div className="mt-4 overflow-hidden rounded-3xl border border-line/50">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="bg-peach/60">
+                  <th className="p-3 font-extrabold">Fitur</th>
+                  <th className="p-3 font-extrabold">Gratis</th>
+                  <th className="p-3 font-extrabold">Pro</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(([feature, free, pro]) => (
+                  <tr key={feature} className="border-t border-line/40">
+                    <td className="p-3 font-bold">{feature}</td>
+                    <td className="p-3 text-sub">{free}</td>
+                    <td className="p-3 font-bold">
+                      <span className="flex items-center gap-1.5">
+                        <Check size={15} className="shrink-0 text-ok" /> {pro}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="glass-soft mt-5 flex flex-wrap items-center gap-3 p-4">
+            <Sparkles size={20} className="shrink-0 text-magenta" />
+            <p className="min-w-0 flex-1 text-sm">
+              <b>Paket Pro segera hadir.</b>{' '}
+              <span className="text-sub">
+                Trial 3 hari untuk akun baru berjalan otomatis dan semua fitur Pro
+                bisa dicoba selama masa trial, tanpa tagihan apa pun.
+              </span>
+            </p>
+            <span className="chip bg-magenta/15 font-extrabold text-magenta">Segera hadir</span>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
   const diff = diffTarget ? diffLines(diffTarget.before, diffTarget.after) : [];
   const diffCount = diffStats(diff);
 
@@ -2394,12 +2825,20 @@ export default function App() {
           <p className="mt-1 text-xs text-sub">{claudeConnected ? 'Terhubung' : 'Belum terhubung'}</p>
         </div>
         <div className="mt-3 rounded-3xl bg-gradient-to-br from-violet/15 to-magenta/15 p-4">
-          <p className="flex items-center gap-2 font-extrabold"><Crown size={18} className="text-warn" /> Upgrade to Pro</p>
-          <p className="mt-1 text-xs text-sub">Unlock more powerful features &amp; higher limits.</p>
-          <button className="btn-primary mt-3 !py-2 text-sm" onClick={() => {
-            log('info', 'Paket Pro segera hadir.');
-            window.alert('Paket Pro segera hadir.');
-          }}>Go Pro →</button>
+          <p className="flex items-center gap-2 font-extrabold">
+            <Crown size={18} className="text-warn" />
+            {plan.tier === 'trial' ? 'Trial Pro aktif' : plan.tier === 'pro' ? 'Paket Pro' : 'Upgrade ke Pro'}
+          </p>
+          <p className="mt-1 text-xs text-sub">
+            {plan.tier === 'trial'
+              ? `Sisa trial ${plan.trialDaysLeft} hari. Project tanpa batas dan fitur Pro terbuka.`
+              : plan.tier === 'pro'
+                ? 'Semua fitur Pro terbuka untuk akun kamu.'
+                : 'Project tanpa batas dan fitur lengkap. Akun baru trial Pro 3 hari, paket Pro segera hadir.'}
+          </p>
+          <button className="btn-primary mt-3 !py-2 text-sm" onClick={() => setPlanOpen(true)}>
+            {isPro(plan) ? 'Lihat Paket' : 'Go Pro →'}
+          </button>
         </div>
         <div className="glass-soft mt-auto flex items-center gap-3 p-3">
           <span className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-accent to-magenta font-extrabold text-white">
@@ -2407,7 +2846,10 @@ export default function App() {
           </span>
           <div className="min-w-0">
             <p className="truncate text-sm font-extrabold">{state.settings.displayName}</p>
-            <p className="text-xs text-sub">{authEmail ?? 'Free Plan'}</p>
+            <p className="truncate text-xs text-sub">{authEmail ?? 'Tanpa akun'}</p>
+            <span className={`chip mt-1 ${isPro(plan) ? 'bg-warn/20 text-[#9a6a14]' : 'bg-white/60 text-sub'}`}>
+              {planBadgeLabel(plan)}
+            </span>
           </div>
         </div>
       </aside>
@@ -2453,6 +2895,11 @@ export default function App() {
               </div>
             )}
           </div>
+          <button type="button" onClick={() => setPlanOpen(true)}
+            className={`chip ${isPro(plan) ? 'bg-warn/20 text-[#9a6a14]' : 'bg-white/60 text-sub'}`}
+            title="Lihat paket">
+            <Crown size={13} /> {planBadgeLabel(plan)}
+          </button>
           <span className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-violet to-magenta font-extrabold text-white">
             {state.settings.displayName.slice(0, 1).toUpperCase()}
           </span>
@@ -2479,6 +2926,7 @@ export default function App() {
       </div>
 
       {legalModal()}
+      {planModal()}
 
       {/* Ctrl+K search */}
       {searchOpen && (

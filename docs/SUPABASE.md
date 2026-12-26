@@ -68,3 +68,27 @@ publishable/anon key. MCP server memakai secret/service-role key (bypass
 RLS) tetapi setiap query-nya difilter `owner_id` dari token yang
 terautentikasi, dan update file memakai optimistic locking revision agar
 tidak menimpa versi lebih baru.
+
+## Trial Pro 3 hari + GitHub Auto Deploy (migration 0004)
+
+Jalankan `supabase/migrations/0004_trial_devices.sql` sekali di SQL Editor
+bila project sudah menjalankan 0001-0003 (instalasi baru cukup 0001).
+Migration ini menambah:
+
+- `trial_devices` + RPC `claim_trial`: akun baru trial Pro 3 hari sejak
+  akun dibuat, satu device hanya bisa trial sekali (hash fingerprint saja).
+- `github_connections` + `project_github_links`: token GitHub user
+  terenkripsi AES-256-GCM, link project ke repo, status commit terakhir.
+  Kedua tabel tanpa policy RLS klien; hanya endpoint server yang mengakses.
+
+Env server tambahan di Vercel (jangan prefix `VITE_`):
+
+- `GITHUB_TOKEN_ENCRYPTION_KEY`: string acak minimal 16 karakter untuk
+  mengenkripsi token GitHub user. Jangan diganti setelah ada token
+  tersimpan, atau token lama tidak bisa didekripsi.
+
+User menyambungkan GitHub dari Settings → GitHub Auto Deploy memakai
+fine-grained personal access token miliknya (Contents: Read and write,
+Administration: Read and write untuk repo tujuan). Perubahan project
+(edit lokal tersinkron maupun tulisan AI lewat MCP) otomatis menjadi
+commit; repo yang terhubung ke Vercel akan redeploy sendiri.

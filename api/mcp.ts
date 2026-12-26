@@ -11,6 +11,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 // local imports, so Node ESM resolution fails on extensionless paths
 // (ERR_MODULE_NOT_FOUND -> FUNCTION_INVOCATION_FAILED in production).
 import { handleJsonRpc, type JsonRpcRequest, type McpDbAdapter } from './_mcpCore.js';
+import { maybeAutoDeploy } from './_githubDeploy.js';
 
 interface VercelRequest {
   method?: string;
@@ -311,6 +312,26 @@ function rpcError(res: VercelResponse, status: number, code: number, message: st
   res.status(status).json({ jsonrpc: '2.0', id: null, error: { code, message } });
 }
 
+
+const WRITE_TOOLS = new Set([
+  'create_file', 'update_file', 'delete_file', 'rename_file', 'update_project',
+]);
+
+/** Setelah tool tulis MCP berhasil, auto deploy ke GitHub bila terhubung. */
+async function autoDeployAfterWrite(
+  db: SupabaseClient, userId: string, request: JsonRpcRequest,
+  result: Record<string, unknown> | null,
+): Promise<void> {
+  if (request.method !== 'tools/call' || !result) return;
+  const inner = result.result as { isError?: boolean } | undefined;
+  if (!inner || inner.isError) return;
+  const params = request.params ?? {};
+  if (typeof params.name !== 'string' || !WRITE_TOOLS.has(params.name)) return;
+  const args = (params.arguments ?? {}) as Record<string, unknown>;
+  if (typeof args.project_id !== 'string') return;
+  await maybeAutoDeploy(db, userId, args.project_id);
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   try {
     res.setHeader('Cache-Control', 'no-store');
@@ -379,6 +400,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const results = [];
       for (const item of body) {
         const result = await handleJsonRpc(adapter, auth, item);
+        await autoDeployAfterWrite(db, auth.userId, item, result);
         if (result) results.push(result);
       }
       if (results.length === 0) { res.status(202).end(); return; }
@@ -386,6 +408,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       return;
     }
     const result = await handleJsonRpc(adapter, auth, body);
+    await autoDeployAfterWrite(db, auth.userId, body, result);
     if (!result) { res.status(202).end(); return; }
     res.status(200).json(result);
   } catch (error) {
