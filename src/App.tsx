@@ -77,6 +77,9 @@ export default function App() {
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
   const [viewport, setViewport] = useState<'desktop' | 'tablet' | 'mobile'>(state.settings.defaultViewport);
   const [previewDoc, setPreviewDoc] = useState('');
+  // Halaman preview hasil klik link antar-file di dalam iframe. Terikat
+  // project agar tidak bocor saat berganti project.
+  const [previewEntry, setPreviewEntry] = useState<{ projectId: string; path: string; hash: string; nonce: number } | null>(null);
   const [previewStatus, setPreviewStatus] = useState<'idle' | 'running' | 'error'>('idle');
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewUpdating, setPreviewUpdating] = useState(false);
@@ -686,7 +689,19 @@ export default function App() {
   // ---- preview runtime console capture ----
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
-      const data = e.data as { source?: string; level?: string; message?: string };
+      const data = e.data as { source?: string; level?: string; message?: string; path?: string; hash?: string };
+      // Klik link antar-file di preview: ganti halaman preview, jangan
+      // biarkan iframe menavigasi ke aplikasi Studio.
+      if (data?.source === 'nayo7see-preview-nav' && data.path && project) {
+        setPreviewEntry((prev) => ({
+          projectId: project.id,
+          path: data.path!,
+          hash: data.hash ?? '',
+          nonce: (prev?.nonce ?? 0) + 1,
+        }));
+        log('info', `[preview] Navigasi ke ${data.path}${data.hash ? `#${data.hash}` : ''}`);
+        return;
+      }
       if (data?.source !== 'nayo7see-preview') return;
       const level = (['info', 'warn', 'error'].includes(data.level ?? '') ? data.level : 'info') as ConsoleEntry['level'];
       log(level, `[preview] ${data.message ?? ''}`);
@@ -694,7 +709,7 @@ export default function App() {
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [log]);
+  }, [log, project]);
 
   // Buffer editor yang bersih (isinya sama dengan versi tersimpan sebelumnya)
   // tidak boleh menutupi isi terbaru dari realtime/sync Claude. Buffer kotor
@@ -727,10 +742,15 @@ export default function App() {
     return project.files.map((f) => ({ ...f, content: buffers[f.path] ?? f.content }));
   }, [project, buffers]);
 
+  const activePreviewEntry = previewEntry && project && previewEntry.projectId === project.id
+    ? previewEntry
+    : null;
   const currentPreviewSignature = useMemo(
-    () => `${project?.id ?? 'none'}|${previewSignature(effectiveFiles)}`,
-    [project?.id, effectiveFiles],
+    () => `${project?.id ?? 'none'}|${activePreviewEntry ? `${activePreviewEntry.path}#${activePreviewEntry.hash}@${activePreviewEntry.nonce}` : 'entry'}|${previewSignature(effectiveFiles)}`,
+    [project?.id, effectiveFiles, activePreviewEntry],
   );
+  const previewEntryRef = useRef(activePreviewEntry);
+  previewEntryRef.current = activePreviewEntry;
   const effectiveFilesRef = useRef(effectiveFiles);
   effectiveFilesRef.current = effectiveFiles;
   const previewSignatureRef = useRef(currentPreviewSignature);
@@ -746,7 +766,10 @@ export default function App() {
     // Catat signature yang dicoba (termasuk saat error) agar render/sync
     // berikutnya tidak rebuild dan log error berulang tanpa perubahan isi.
     lastPreviewSignatureRef.current = signature;
-    const build = buildPreview(files);
+    const build = buildPreview(files, {
+      entryPath: previewEntryRef.current?.path ?? null,
+      hash: previewEntryRef.current?.hash ?? null,
+    });
     setPreviewUpdating(false);
     if (build.ok) {
       previewRunRef.current += 1;
@@ -766,8 +789,17 @@ export default function App() {
 
   // Auto preview berbasis signature isi: edit lokal, autosave, realtime/sync
   // MCP, ganti project, dan perubahan entry semuanya mengubah signature.
+  const lastPreviewNavNonceRef = useRef(0);
   useEffect(() => {
     if (aiTyping) { setPreviewUpdating(true); return; }
+    // Klik link antar-file adalah perintah eksplisit pengguna: halaman
+    // berganti walau Auto Preview mati, tanpa menunggu debounce edit.
+    const navNonce = activePreviewEntry?.nonce ?? 0;
+    if (navNonce !== lastPreviewNavNonceRef.current) {
+      lastPreviewNavNonceRef.current = navNonce;
+      runPreview(false);
+      return;
+    }
     if (!shouldAutoRebuildPreview({
       autoPreview: state.settings.autoPreview,
       previousSignature: lastPreviewSignatureRef.current,
@@ -779,7 +811,7 @@ export default function App() {
     setPreviewUpdating(true);
     const timer = setTimeout(() => runPreview(false), 500);
     return () => clearTimeout(timer);
-  }, [currentPreviewSignature, state.settings.autoPreview, runPreview, aiTyping]);
+  }, [currentPreviewSignature, state.settings.autoPreview, runPreview, aiTyping, activePreviewEntry]);
 
   // ---- autosave ----
   useEffect(() => {
@@ -1884,7 +1916,7 @@ export default function App() {
                 <iframe
                   ref={previewFrame}
                   title="Live Preview Sandbox"
-                  sandbox="allow-scripts allow-modals allow-forms"
+                  sandbox="allow-scripts allow-modals allow-forms allow-popups allow-popups-to-escape-sandbox"
                   srcDoc={previewDoc}
                   className="h-full bg-white transition-all"
                   style={{ width: viewportWidth ?? '100%', maxWidth: '100%' }}
@@ -1899,7 +1931,7 @@ export default function App() {
               <span>Sandbox iframe terisolasi (allow-scripts)</span>
               <span>Viewport: {viewport}</span>
               <button className="ml-auto font-bold text-accent" onClick={() => {
-                const build = buildPreview(effectiveFiles);
+                const build = buildPreview(effectiveFiles, { standalone: true });
                 if (build.ok) downloadBlob(new Blob([build.srcDoc], { type: 'text/html' }), 'standalone.html');
                 else window.alert(build.error ?? 'Build gagal');
               }}>Export standalone HTML</button>
