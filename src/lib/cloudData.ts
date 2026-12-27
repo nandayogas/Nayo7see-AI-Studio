@@ -50,6 +50,7 @@ export interface CloudActivityRow {
 }
 export interface CloudTokenRow {
   id: string; label: string; token_hash: string; prefix: string;
+  access_scope?: 'standard' | 'full' | null;
   expires_at: string | null; revoked_at: string | null;
   last_used_at: string | null; created_at: string;
 }
@@ -129,7 +130,8 @@ export function mergeCloudTokens(
   const cloud = rows.map((r): McpTokenRecord => ({
     // Pertahankan id lokal untuk token yang sama agar UI tidak berkedip.
     id: byHash.get(r.token_hash)?.id ?? r.id,
-    label: r.label, tokenHash: r.token_hash, prefix: r.prefix,
+    label: r.label, scope: r.access_scope === 'full' ? 'full' : 'standard',
+    tokenHash: r.token_hash, prefix: r.prefix,
     createdAt: ts(r.created_at), expiresAt: tsOrNull(r.expires_at),
     revokedAt: tsOrNull(r.revoked_at), lastUsedAt: tsOrNull(r.last_used_at),
   }));

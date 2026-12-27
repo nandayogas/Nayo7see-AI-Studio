@@ -4,10 +4,33 @@ Endpoint MCP: `https://studio.nayose.my.id/api/mcp`
 (Halaman MCP Connections selalu menampilkan endpoint berdasarkan domain
 saat ini, jadi di domain lama/localhost tampilannya menyesuaikan.)
 Transport: Streamable HTTP, JSON-RPC 2.0 (`initialize`, `tools/list`,
-`tools/call`, `ping`). 26 tools: project (list/create/get/update/delete),
+`tools/call`, `ping`). 33 tools: project (list/create/get/update/delete),
 file (structure/list/read/create/update/delete/rename/search/diff/versions),
-task (create/get/list/update status), checkpoint (save/list/get/resume),
-workspace (metadata/report activity/report build result).
+gambar (`upload_image`: base64/data URL png/jpg/webp/gif/svg maks 5 MB ke
+path seperti `assets/hero.png`, lalu referensikan normal di HTML/CSS),
+instruksi (`get_project_instructions`: AGENTS.md + CODING.md + skills/
+sekaligus — wajib dibaca AI sebelum mengubah file), task
+(create/get/list/update status), checkpoint (save/list/get/resume/restore),
+folder (create/delete), export project ZIP, picu GitHub deploy, workspace
+(metadata/report activity/report build result).
+
+Setiap project baru otomatis berisi `AGENTS.md`, `CODING.md`, dan
+`skills/` (landing-page, ui-design, debugging). Instruksi server MCP juga
+memerintahkan AI membacanya sebelum mengubah file.
+
+## Pintu Akses AI: token Standar vs Akses Penuh
+
+- **Standar** (default): baca/tulis file dan gambar, task, checkpoint,
+  baca instruksi project.
+- **Akses Penuh** (toggle per token di MCP Connections): seluruh tool,
+  termasuk buat/hapus project (hapus tetap snapshot checkpoint dulu),
+  folder create/delete, pulihkan checkpoint, export project, dan picu
+  GitHub deploy.
+- Keduanya hanya menyentuh data milik pemilik token; aktivitas tercatat
+  dan token dapat dicabut kapan saja. Tidak ada akses ke akun orang lain,
+  secret, atau pengaturan pembayaran.
+- Memerlukan migration `0006_mcp_access_scope.sql`. Tanpa migration, token
+  standar tetap bekerja dan tool Akses Penuh ditolak dengan pesan jelas.
 
 Auth: header `Authorization: Bearer <token>`. Token dibuat di halaman
 **MCP Connections** setelah login Supabase; yang disimpan di database hanya

@@ -1,9 +1,13 @@
 import JSZip from 'jszip';
 import type { Project } from './types';
+import {
+  MAX_IMAGE_BYTES, bytesToImageDataUrl, dataUrlToBytes, imageSrcOf, isImageContent, isImagePath,
+  validateImageUpload,
+} from './image';
 
 export const MAX_ZIP_FILES = 500;
 export const MAX_FILE_BYTES = 2 * 1024 * 1024;
-export const MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+export const MAX_TOTAL_BYTES = 40 * 1024 * 1024;
 const TEXT_EXT = new Set([
   'html', 'htm', 'css', 'js', 'mjs', 'ts', 'tsx', 'jsx', 'json', 'md', 'txt',
   'py', 'sql', 'sh', 'yml', 'yaml', 'xml', 'svg', 'env', 'gitignore', 'toml',
@@ -46,22 +50,44 @@ export async function importProjectZip(data: ArrayBuffer): Promise<ImportResult>
     if (rawPath.includes('node_modules/') || rawPath.startsWith('.git/')) {
       skipped.push(`${rawPath} (folder diabaikan)`); continue;
     }
-    if (!isTextPath(rawPath)) { skipped.push(`${rawPath} (bukan file teks)`); continue; }
+    if (isImagePath(rawPath)) {
+      // Gambar diimpor sebagai data URL tervalidasi; biner aslinya utuh.
+      const data = await entry.async('uint8array');
+      if (data.length > MAX_IMAGE_BYTES) {
+        skipped.push(`${rawPath} (gambar >5 MB)`); continue;
+      }
+      try {
+        const validated = validateImageUpload(rawPath, bytesToImageDataUrl(rawPath, data));
+        total += validated.bytes;
+        if (total > MAX_TOTAL_BYTES) throw new Error('Total ukuran file melebihi batas 40 MB.');
+        files.push({ path: rawPath, content: validated.dataUrl });
+      } catch (error) {
+        if (error instanceof Error && error.message.includes('40 MB')) throw error;
+        skipped.push(`${rawPath} (gambar tidak valid)`);
+      }
+      continue;
+    }
+    if (!isTextPath(rawPath)) { skipped.push(`${rawPath} (bukan file teks/gambar)`); continue; }
     const content = await entry.async('string');
     const bytes = new Blob([content]).size;
     if (bytes > MAX_FILE_BYTES) { skipped.push(`${rawPath} (>${MAX_FILE_BYTES} byte)`); continue; }
     total += bytes;
-    if (total > MAX_TOTAL_BYTES) throw new Error('Total ukuran file teks melebihi batas 20 MB.');
+    if (total > MAX_TOTAL_BYTES) throw new Error('Total ukuran file melebihi batas 40 MB.');
     files.push({ path: rawPath, content });
   }
-  if (files.length === 0) throw new Error('Tidak ada file teks yang bisa diimpor dari ZIP ini.');
+  if (files.length === 0) throw new Error('Tidak ada file teks/gambar yang bisa diimpor dari ZIP ini.');
   return { files, skipped };
 }
 
 export async function exportProjectZip(project: Project): Promise<Blob> {
   const zip = new JSZip();
   for (const file of project.files) {
-    if (isSafeZipPath(file.path)) zip.file(file.path, file.content);
+    if (!isSafeZipPath(file.path)) continue;
+    // Gambar ditulis sebagai biner asli, bukan teks data URL.
+    const binary = isImageContent(file.path, file.content)
+      ? dataUrlToBytes(imageSrcOf(file.path, file.content) ?? '')
+      : null;
+    zip.file(file.path, binary ?? file.content);
   }
   zip.file(
     'nayo7see-project.json',

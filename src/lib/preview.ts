@@ -1,4 +1,5 @@
 import type { ProjectFile } from './types';
+import { imageSrcOf, isImagePath } from './image';
 
 
 export interface PreviewBuild {
@@ -247,19 +248,38 @@ function buildPage(
     }
     return out.join('/');
   };
-  const resolve = (ref: string): string | null => {
-    const clean = ref.split('?')[0].split('#')[0];
+  const resolvePath = (ref: string, fromDir: string = entryDir): string | null => {
+    let clean = ref.split('?')[0].split('#')[0];
+    try { clean = decodeURIComponent(clean); } catch { /* biarkan */ }
     const candidates = clean.startsWith('/')
       ? [normalize(clean)]
-      : [normalize(entryDir ? `${entryDir}/${clean}` : clean), normalize(clean)];
+      : [normalize(fromDir ? `${fromDir}/${clean}` : clean), normalize(clean)];
     for (const candidate of candidates) {
-      if (byPath.has(candidate)) return byPath.get(candidate)!;
+      if (byPath.has(candidate)) return candidate;
     }
     const base = clean.split('/').pop() ?? clean;
-    for (const [path, content] of byPath) {
-      if (path.split('/').pop() === base) return content;
-    }
-    return null;
+    const byBase = [...byPath.keys()].filter((path) => path.split('/').pop() === base);
+    return byBase.length === 1 ? byBase[0] : null;
+  };
+  const resolve = (ref: string): string | null => {
+    const path = resolvePath(ref);
+    return path === null ? null : byPath.get(path)!;
+  };
+  /** Referensi gambar project -> data URL agar tampil di sandbox/standalone. */
+  const imageDataUrl = (ref: string, fromDir: string = entryDir): string | null => {
+    if (!ref || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(ref.trim())) return null;
+    const path = resolvePath(ref.trim(), fromDir);
+    if (!path || !isImagePath(path)) return null;
+    return imageSrcOf(path, byPath.get(path)!);
+  };
+  const rewriteCssImages = (css: string, cssPath: string | null): string => {
+    const cssDir = cssPath && cssPath.includes('/')
+      ? cssPath.slice(0, cssPath.lastIndexOf('/'))
+      : entryDir;
+    return css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (whole, quote: string, ref: string) => {
+      const dataUrl = imageDataUrl(ref, cssDir);
+      return dataUrl ? `url(${quote}${dataUrl}${quote})` : whole;
+    });
   };
 
   let html = entry.content;
@@ -268,9 +288,29 @@ function buildPage(
   html = html.replace(/<base[^>]*>/gi, '');
   html = html.replace(/<meta[^>]+http-equiv=["']?refresh["']?[^>]*>/gi, '');
   html = html.replace(/<link[^>]+href=["']([^"']+\.css)["'][^>]*>/gi, (tag, href: string) => {
-    const css = resolve(href);
-    return css === null ? tag : `<style>\n${css}\n</style>`;
+    const cssPath = resolvePath(href);
+    const css = cssPath === null ? null : byPath.get(cssPath)!;
+    return css === null ? tag : `<style>\n${rewriteCssImages(css, cssPath)}\n</style>`;
   });
+  // Gambar project (img/source/video poster/favicon/inline style) menjadi
+  // data URL: sandbox iframe tidak punya server file project, dan export
+  // standalone harus tetap menampilkan gambar tanpa Studio.
+  html = html.replace(
+    /\b(src|href|poster|data-src)=(["'])([^"']+)\2/gi,
+    (whole, attr: string, quote: string, ref: string) => {
+      const dataUrl = imageDataUrl(ref);
+      return dataUrl ? `${attr}=${quote}${dataUrl}${quote}` : whole;
+    },
+  );
+  html = html.replace(/\bsrcset=(["'])([^"']+)\1/gi, (whole, quote: string, value: string) => {
+    const rewritten = value.split(',').map((part) => {
+      const bits = part.trim().split(/\s+/);
+      const dataUrl = bits[0] ? imageDataUrl(bits[0]) : null;
+      return dataUrl ? [dataUrl, ...bits.slice(1)].join(' ') : part.trim();
+    }).join(', ');
+    return `srcset=${quote}${rewritten}${quote}`;
+  });
+  html = rewriteCssImages(html, entry.path);
   html = html.replace(/<script[^>]+src=["']([^"']+)["'][^>]*>\s*<\/script>/gi, (tag, src: string) => {
     if (/^https?:\/\//i.test(src)) return tag;
     const js = resolve(src);

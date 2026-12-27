@@ -1,5 +1,6 @@
 import type { Project, ProjectFile, StudioState } from './types';
 import { uid } from './types';
+import { INSTRUCTION_TEMPLATES } from './templates';
 
 const STORAGE_KEY = 'nayo7see-ai-studio-v1';
 
@@ -74,9 +75,15 @@ export function makeProject(name: string, description: string, withSample = true
     id: uid(),
     name,
     description,
-    files: withSample
-      ? [makeFile('index.html', SAMPLE_HTML), makeFile('style.css', SAMPLE_CSS), makeFile('script.js', SAMPLE_JS)]
-      : [makeFile('index.html', '<!DOCTYPE html>\n<html lang="id">\n<head><meta charset="UTF-8" /><title>Project</title></head>\n<body><h1>Halo dari Nayo7See</h1></body>\n</html>\n')],
+    files: [
+      ...(withSample
+        ? [makeFile('index.html', SAMPLE_HTML), makeFile('style.css', SAMPLE_CSS), makeFile('script.js', SAMPLE_JS)]
+        : [makeFile('index.html', '<!DOCTYPE html>\n<html lang="id">\n<head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>Project</title><link rel="stylesheet" href="style.css" /></head>\n<body><main><h1>Halo dari Nayo7See</h1></main><script src="script.js"></script></body>\n</html>\n'),
+          makeFile('style.css', '* { box-sizing: border-box; }\nbody { margin: 0; font-family: system-ui, sans-serif; }\n'),
+          makeFile('script.js', "console.log('Nayo7See project ready');\n")]),
+      // Aturan AI bawaan sejak project lahir: AGENTS.md + CODING.md + skills/.
+      ...INSTRUCTION_TEMPLATES.map((file) => makeFile(file.path, file.content)),
+    ],
     createdAt: now,
     updatedAt: now,
     lastOpenedAt: now,

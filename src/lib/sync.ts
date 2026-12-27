@@ -265,7 +265,7 @@ export function studioDataSignature(
       a.id, a.projectId, a.kind, a.title, a.detail, a.status, a.createdAt,
     ]),
     byId(state.tokens).map((t) => [
-      t.id, t.label, t.tokenHash, t.prefix, t.expiresAt, t.revokedAt, t.lastUsedAt,
+      t.id, t.label, t.scope ?? 'standard', t.tokenHash, t.prefix, t.expiresAt, t.revokedAt, t.lastUsedAt,
     ]),
     byId(state.versions).map((v) => [
       v.id, v.projectId, v.path, v.revision, v.content, v.source,

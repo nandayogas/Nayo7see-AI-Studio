@@ -104,3 +104,12 @@ menambah `project_name` + `kind`, sehingga snapshot otomatis
 "Otomatis sebelum hapus: <nama project>" tetap tersimpan di database
 setelah project dihapus dan dapat dipulihkan menjadi project baru dari
 halaman Checkpoints.
+
+## Akses Penuh token MCP (migration 0006)
+
+Jalankan `supabase/migrations/0006_mcp_access_scope.sql` sekali di SQL
+Editor agar toggle Akses Penuh per token di halaman MCP Connections dapat
+disimpan. Tanpa migration ini token standar tetap bekerja dan tool Akses
+Penuh ditolak dengan pesan jelas (gagal aman, tidak diam-diam memberi
+akses). Instalasi baru dari `0001_init.sql` versi terbaru sudah mencakup
+kolom `access_scope`.

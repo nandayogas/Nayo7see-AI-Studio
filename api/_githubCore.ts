@@ -5,6 +5,7 @@
  * setelah disimpan dan tidak pernah ditulis ke log.
  */
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { fileContentBase64 } from './_imageCore.js';
 
 export interface ProjectFileInput { path: string; content: string }
 export interface GithubLinkRow {
@@ -162,7 +163,7 @@ async function seedEmptyRepository(
     `/repos/${repoPath}/contents/${encodeContentPath(file.path)}`,
     {
       message: input.message,
-      content: Buffer.from(file.content, 'utf8').toString('base64'),
+      content: fileContentBase64(file.path, file.content),
       branch,
     },
   );
@@ -205,7 +206,7 @@ async function deployOnce(input: DeployInput, contentHash: string): Promise<Depl
   for (const file of upserts) {
     const blob = await githubApi<{ sha: string }>(fetchFn, token, 'POST',
       `/repos/${repoPath}/git/blobs`,
-      { content: Buffer.from(file.content, 'utf8').toString('base64'), encoding: 'base64' });
+      { content: fileContentBase64(file.path, file.content), encoding: 'base64' });
     treeEntries.push({ path: file.path, mode: '100644', type: 'blob', sha: blob.sha });
   }
   for (const path of deletes) treeEntries.push({ path, mode: '100644', type: 'blob', sha: null });

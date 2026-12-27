@@ -4,11 +4,34 @@
  * adapter; tests supply an in-memory adapter. Every tool is scoped to the
  * authenticated owner — there is no unrestricted filesystem access.
  */
+import { isImagePath, validateImageUpload } from './_imageCore.js';
+
+export const MCP_SERVER_INSTRUCTIONS = [
+  'You are coding inside Nayo7See AI Studio projects.',
+  'BEFORE modifying any file in a project, call get_project_instructions for that project and follow AGENTS.md, CODING.md, and the relevant skill in skills/.',
+  'Read existing files before writing; make small focused diffs; never leave placeholders, TODOs, or fake/decorative features.',
+  'To add images, use upload_image with base64 or a data URL (png/jpg/webp/gif/svg, max 5 MB) to a path like assets/hero.png, then reference it normally in HTML/CSS.',
+  'After substantial work, save a checkpoint and report the build result honestly (DONE / UNTESTED / NEEDS INPUT).',
+  'Full-access tools (create/delete project, folder create/delete, restore checkpoint, export project, trigger GitHub deploy) require a token with Akses Penuh enabled in MCP Connections; standard tokens are limited to reading/writing files, images, tasks, and checkpoints of the token owner.',
+].join(' ');
+
+export type McpAccessScope = 'standard' | 'full';
 
 export interface McpAuthContext {
   userId: string;
   connectionId: string;
+  /** 'full' = Akses Penuh diaktifkan pemilik token; default 'standard'. */
+  scope?: McpAccessScope;
+  /** Kolom scope belum ada di database (migration 0006 belum dijalankan). */
+  scopeUnavailable?: boolean;
 }
+
+/** Tool yang hanya boleh dipakai token Akses Penuh. */
+export const FULL_ACCESS_TOOLS = new Set([
+  'create_project', 'update_project', 'delete_project',
+  'create_folder', 'delete_folder',
+  'restore_checkpoint', 'export_project', 'trigger_github_deploy',
+]);
 
 export interface McpDbAdapter {
   listProjects(userId: string): Promise<unknown>;
@@ -22,6 +45,8 @@ export interface McpDbAdapter {
   updateFile(userId: string, projectId: string, path: string, content: string, expectedRevision?: number): Promise<unknown>;
   deleteFile(userId: string, projectId: string, path: string): Promise<unknown>;
   renameFile(userId: string, projectId: string, from: string, to: string): Promise<unknown>;
+  uploadImage(userId: string, projectId: string, path: string, dataUrl: string, mime: string, bytes: number): Promise<unknown>;
+  getProjectInstructions(userId: string, projectId: string): Promise<unknown>;
   searchCode(userId: string, projectId: string, query: string): Promise<unknown>;
   fileVersions(userId: string, projectId: string, path: string): Promise<unknown>;
   createTask(userId: string, projectId: string, title: string, instruction: string): Promise<unknown>;
@@ -33,6 +58,11 @@ export interface McpDbAdapter {
   getCheckpoint(userId: string, checkpointId: string): Promise<unknown>;
   reportActivity(userId: string, projectId: string, kind: string, title: string, detail: string): Promise<unknown>;
   reportBuildResult(userId: string, projectId: string, status: string, message: string): Promise<unknown>;
+  createFolder(userId: string, projectId: string, path: string): Promise<unknown>;
+  deleteFolder(userId: string, projectId: string, path: string): Promise<unknown>;
+  restoreCheckpoint(userId: string, checkpointId: string, targetProjectId?: string): Promise<unknown>;
+  exportProject(userId: string, projectId: string): Promise<unknown>;
+  triggerGithubDeploy(userId: string, projectId: string): Promise<unknown>;
 }
 
 const str = (description: string) => ({ type: 'string', description });
@@ -44,10 +74,10 @@ const tool = (name: string, description: string, properties: Record<string, unkn
 
 export const MCP_TOOLS = [
   tool('list_projects', 'List projects owned by the authenticated user', {}, []),
-  tool('create_project', 'Create a project', { name: str('Project name'), description: str('Description') }, ['name']),
-  tool('get_project', 'Get one project with file list', { project_id: str('Project UUID') }, ['project_id']),
-  tool('update_project', 'Rename or re-describe a project', { project_id: str('Project UUID'), name: str('New name'), description: str('New description') }, ['project_id']),
-  tool('delete_project', 'Delete a project after saving an automatic pre-delete checkpoint snapshot of all files', { project_id: str('Project UUID') }, ['project_id']),
+  tool('create_project', 'FULL ACCESS ONLY. Create a project (includes AGENTS.md, CODING.md, skills/)', { name: str('Project name'), description: str('Description') }, ['name']),
+  tool('get_project', 'Get one project with file list. Before modifying files, also call get_project_instructions and follow AGENTS.md + CODING.md + skills/', { project_id: str('Project UUID') }, ['project_id']),
+  tool('update_project', 'FULL ACCESS ONLY. Rename or re-describe a project', { project_id: str('Project UUID'), name: str('New name'), description: str('New description') }, ['project_id']),
+  tool('delete_project', 'FULL ACCESS ONLY. Delete a project after saving an automatic pre-delete checkpoint snapshot of all files', { project_id: str('Project UUID') }, ['project_id']),
   tool('get_project_structure', 'List file paths and revisions', { project_id: str('Project UUID') }, ['project_id']),
   tool('list_files', 'List files with sizes and revisions', { project_id: str('Project UUID') }, ['project_id']),
   tool('read_file', 'Read one file', { project_id: str('Project UUID'), path: str('File path') }, ['project_id', 'path']),
@@ -55,6 +85,8 @@ export const MCP_TOOLS = [
   tool('update_file', 'Update a file; pass expected_revision to avoid overwriting newer work', { project_id: str('Project UUID'), path: str('File path'), content: str('New content'), expected_revision: { type: 'number', description: 'Revision you read' } }, ['project_id', 'path', 'content']),
   tool('delete_file', 'Delete a file', { project_id: str('Project UUID'), path: str('File path') }, ['project_id', 'path']),
   tool('rename_file', 'Rename/move a file', { project_id: str('Project UUID'), from_path: str('Current path'), to_path: str('New path') }, ['project_id', 'from_path', 'to_path']),
+  tool('upload_image', 'Upload an image into the project (creates or replaces). Send base64 or a data URL; png/jpg/webp/gif/svg, max 5 MB. Then reference it normally, e.g. <img src="assets/hero.png">. Read AGENTS.md/CODING.md first via get_project_instructions.', { project_id: str('Project UUID'), path: str('Destination path, e.g. assets/hero.png'), data_base64: str('Image bytes as base64 or data:image/...;base64,... URL, max 5 MB decoded') }, ['project_id', 'path', 'data_base64']),
+  tool('get_project_instructions', 'REQUIRED before modifying files: returns AGENTS.md, CODING.md, and every skills/*/SKILL.md of the project in one call. Follow them.', { project_id: str('Project UUID') }, ['project_id']),
   tool('search_code', 'Search file contents (case-insensitive substring)', { project_id: str('Project UUID'), query: str('Search text') }, ['project_id', 'query']),
   tool('get_file_diff', 'Diff between the two latest revisions of a file', { project_id: str('Project UUID'), path: str('File path') }, ['project_id', 'path']),
   tool('get_file_versions', 'List stored versions of a file', { project_id: str('Project UUID'), path: str('File path') }, ['project_id', 'path']),
@@ -73,6 +105,11 @@ export const MCP_TOOLS = [
   tool('resume_task', 'Get latest checkpoint + task for a project to continue work', { project_id: str('Project UUID') }, ['project_id']),
   tool('get_project_metadata', 'Project metadata, file count, latest checkpoint id', { project_id: str('Project UUID') }, ['project_id']),
   tool('report_activity', 'Record an AI activity event shown in the workspace', { project_id: str('Project UUID'), kind: str('Event kind'), title: str('Short title'), detail: str('Detail') }, ['project_id', 'kind', 'title']),
+  tool('create_folder', 'FULL ACCESS ONLY. Create a folder in the project', { project_id: str('Project UUID'), path: str('Folder path, e.g. assets/images') }, ['project_id', 'path']),
+  tool('delete_folder', 'FULL ACCESS ONLY. Delete a folder and every file inside it', { project_id: str('Project UUID'), path: str('Folder path') }, ['project_id', 'path']),
+  tool('restore_checkpoint', 'FULL ACCESS ONLY. Restore a checkpoint: into target_project_id (replaces its files) or as a brand-new project when omitted', { checkpoint_id: str('Checkpoint UUID'), target_project_id: str('Project UUID to overwrite (optional)') }, ['checkpoint_id']),
+  tool('export_project', 'FULL ACCESS ONLY. Export the whole project as a ZIP (base64) including binary images', { project_id: str('Project UUID') }, ['project_id']),
+  tool('trigger_github_deploy', 'FULL ACCESS ONLY. Commit the project to its connected GitHub repo now (auto deploy)', { project_id: str('Project UUID') }, ['project_id']),
   tool('report_build_result', 'Record a build result (success|failed) with message', { project_id: str('Project UUID'), status: str('success or failed'), message: str('Build message') }, ['project_id', 'status', 'message']),
 ];
 
@@ -100,6 +137,11 @@ export async function callMcpTool(
   args: Record<string, unknown>,
 ): Promise<unknown> {
   const u = auth.userId;
+  if (FULL_ACCESS_TOOLS.has(name) && auth.scope !== 'full') {
+    throw new Error(auth.scopeUnavailable
+      ? `Tool ${name} requires Akses Penuh, but the access_scope column is missing. The owner must run migration 0006_mcp_access_scope.sql in Supabase, then enable Akses Penuh for this token in MCP Connections.`
+      : `Tool ${name} requires Akses Penuh. This is a standard token (read/write files, images, tasks, checkpoints). The owner can enable Akses Penuh for this token in MCP Connections.`);
+  }
   switch (name) {
     case 'list_projects': return db.listProjects(u);
     case 'create_project': return db.createProject(u, requireString(args, 'name'), optionalString(args, 'description') ?? '');
@@ -115,18 +157,40 @@ export async function callMcpTool(
     case 'create_file': {
       const path = requireString(args, 'path');
       if (!isSafeProjectPath(path)) throw new Error(`Unsafe file path: ${path}`);
-      return db.createFile(u, requireString(args, 'project_id'), path, requireString(args, 'content'));
+      const content = requireString(args, 'content');
+      if (isImagePath(path)) {
+        throw new Error(`Use upload_image for image files like ${path} (base64/data URL, max 5 MB).`);
+      }
+      return db.createFile(u, requireString(args, 'project_id'), path, content);
     }
+    case 'upload_image': {
+      const path = requireString(args, 'path');
+      if (!isSafeProjectPath(path)) throw new Error(`Unsafe file path: ${path}`);
+      const image = validateImageUpload(path, requireString(args, 'data_base64'));
+      return db.uploadImage(
+        u, requireString(args, 'project_id'), path, image.dataUrl, image.mime, image.bytes,
+      );
+    }
+    case 'get_project_instructions':
+      return db.getProjectInstructions(u, requireString(args, 'project_id'));
     case 'update_file': {
       const path = requireString(args, 'path');
       if (!isSafeProjectPath(path)) throw new Error(`Unsafe file path: ${path}`);
       const expected = typeof args.expected_revision === 'number' ? args.expected_revision : undefined;
-      return db.updateFile(u, requireString(args, 'project_id'), path, requireString(args, 'content'), expected);
+      const content = requireString(args, 'content');
+      if (isImagePath(path)) {
+        throw new Error(`Use upload_image to replace image files like ${path} (base64/data URL, max 5 MB).`);
+      }
+      return db.updateFile(u, requireString(args, 'project_id'), path, content, expected);
     }
     case 'delete_file': return db.deleteFile(u, requireString(args, 'project_id'), requireString(args, 'path'));
     case 'rename_file': {
       const to = requireString(args, 'to_path');
       if (!isSafeProjectPath(to)) throw new Error(`Unsafe file path: ${to}`);
+      const from = requireString(args, 'from_path');
+      if (isImagePath(from) !== isImagePath(to)) {
+        throw new Error('Cannot rename between image and non-image extensions.');
+      }
       return db.renameFile(u, requireString(args, 'project_id'), requireString(args, 'from_path'), to);
     }
     case 'search_code': return db.searchCode(u, requireString(args, 'project_id'), requireString(args, 'query'));
@@ -135,6 +199,9 @@ export async function callMcpTool(
       const versions = (await db.fileVersions(u, requireString(args, 'project_id'), requireString(args, 'path'))) as
         { revision: number; content: string }[];
       if (!Array.isArray(versions) || versions.length === 0) return { diff: [], note: 'No stored versions yet.' };
+      if (versions.some((v) => /^data:image\//i.test(v.content))) {
+        return { diff: [], note: 'Binary image file; no text diff. Use upload_image to replace it.' };
+      }
       const sorted = [...versions].sort((a, b) => b.revision - a.revision);
       const latest = sorted[0];
       const previous = sorted[1];
@@ -175,6 +242,23 @@ export async function callMcpTool(
       return { checkpoint: await db.getCheckpoint(u, latest.id), tasks };
     }
     case 'get_project_metadata': return db.getProject(u, requireString(args, 'project_id'));
+    case 'create_folder': {
+      const path = requireString(args, 'path');
+      if (!isSafeProjectPath(path)) throw new Error(`Unsafe folder path: ${path}`);
+      return db.createFolder(u, requireString(args, 'project_id'), path);
+    }
+    case 'delete_folder': {
+      const path = requireString(args, 'path');
+      if (!isSafeProjectPath(path)) throw new Error(`Unsafe folder path: ${path}`);
+      return db.deleteFolder(u, requireString(args, 'project_id'), path);
+    }
+    case 'restore_checkpoint':
+      return db.restoreCheckpoint(u, requireString(args, 'checkpoint_id'),
+        optionalString(args, 'target_project_id'));
+    case 'export_project':
+      return db.exportProject(u, requireString(args, 'project_id'));
+    case 'trigger_github_deploy':
+      return db.triggerGithubDeploy(u, requireString(args, 'project_id'));
     case 'report_activity':
       return db.reportActivity(u, requireString(args, 'project_id'), requireString(args, 'kind'),
         requireString(args, 'title'), optionalString(args, 'detail') ?? '');
@@ -217,6 +301,7 @@ export async function handleJsonRpc(
         return reply({
           protocolVersion,
           capabilities: { tools: { listChanged: false } },
+          instructions: MCP_SERVER_INSTRUCTIONS,
           serverInfo: { name: 'nayo7see-ai-studio', version: '1.0.0' },
         });
       }

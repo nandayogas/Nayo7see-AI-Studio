@@ -88,6 +88,8 @@ export interface ConsoleEntry {
 export interface McpTokenRecord {
   id: string;
   label: string;
+  /** 'full' = Akses Penuh seluruh tool MCP; default 'standard'. */
+  scope?: 'standard' | 'full';
   tokenHash: string;
   prefix: string;
   createdAt: number;

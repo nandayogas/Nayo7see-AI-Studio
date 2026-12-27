@@ -6,6 +6,7 @@ import {
   CheckCircle2, AlertTriangle, Info, XCircle, Crown, Sparkles, KeyRound, ShieldCheck, LogOut,
   ArrowLeft, Pencil, Files, GitCompareArrows, RotateCcw, TerminalSquare, Activity, CircleDot, Sun, Moon,
   Folder, FolderOpen, FolderPlus, FolderInput, ChevronRight, Check, Lock, Github, Rocket, Unlink,
+  ImagePlus, Image as ImageIcon, BookOpenCheck,
 } from 'lucide-react';
 import CodeEditor, { type AiTypingRequest, type EditorActions } from './components/CodeEditor';
 import type {
@@ -45,6 +46,11 @@ import {
   isPreDeleteCheckpoint, makePreDeleteCheckpoint, restoredProjectFromCheckpoint,
 } from './lib/checkpoint';
 import { mcpEndpointFor } from './lib/mcp';
+import {
+  IMAGE_ACCEPT, imageByteLength, imageMimeOf, imageSrcOf, isImageContent, isImagePath,
+  validateImageUpload,
+} from './lib/image';
+import { missingInstructionTemplates } from './lib/templates';
 import {
   animateBannerEnter, animateDrawerItems, animateModalEnter, animatePageEnter, animateStatusDots,
 } from './lib/anim';
@@ -256,6 +262,7 @@ export default function App() {
   }
 
   const [newToken, setNewToken] = useState<string | null>(null);
+  const [newTokenFullAccess, setNewTokenFullAccess] = useState(false);
   const [taskForm, setTaskForm] = useState({ title: '', instruction: '' });
   const [checkpointForm, setCheckpointForm] = useState({ title: '', pendingWork: '', resumeInstructions: '' });
   const editorActions = useRef<EditorActions | null>(null);
@@ -284,6 +291,8 @@ export default function App() {
   const hasSyncedOnceRef = useRef(false);
   const syncScheduleRef = useRef<number | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
+  const imageInput = useRef<HTMLInputElement>(null);
+  const imageTargetFolder = useRef('');
   const treeProjectRef = useRef<string | null>(null);
   const knownFoldersRef = useRef<Set<string>>(new Set());
   // Path yang dihapus/diganti nama lokal dan belum terhapus di cloud.
@@ -427,6 +436,7 @@ export default function App() {
     projectId: string, path: string, from: string, to: string,
   ): boolean => {
     if (from === to || pageRef.current !== 'workspace') return false;
+    if (isImagePath(path)) return false; // gambar tampil sebagai pratinjau, bukan diketik
     if (stateRef.current.activeProjectId !== projectId) return false;
     const buffer = buffersRef.current[path];
     if (buffer !== undefined && buffer !== from) return false; // dirty: jangan ganggu
@@ -1289,6 +1299,10 @@ export default function App() {
       window.alert('Path tidak valid.');
       return;
     }
+    if (isImagePath(clean)) {
+      window.alert('Untuk gambar gunakan tombol Unggah Gambar di Explorer.');
+      return;
+    }
     if (project.files.some((f) => f.path === clean)) {
       window.alert('File sudah ada.');
       openFile(clean);
@@ -1314,6 +1328,105 @@ export default function App() {
     setSelectedFolder(parentFolder(clean));
     openFile(clean);
     addActivity({ projectId: project.id, kind: 'file_created', title: `File dibuat: ${clean}`, detail: '', status: 'ok' });
+  }
+
+  /** Unggah gambar manual dari HP/komputer ke folder explorer terpilih. */
+  async function uploadImages(fileList: FileList | File[], folder: string = selectedFolder) {
+    if (!project) return;
+    const chosen = [...fileList];
+    if (chosen.length === 0) return;
+    const added: { path: string; content: string; bytes: number }[] = [];
+    const failures: string[] = [];
+    for (const file of chosen) {
+      const cleanName = file.name.replace(/[^A-Za-z0-9._-]+/g, '-');
+      const path = normalizePath(folder ? `${folder}/${cleanName}` : cleanName);
+      if (!path || !isImagePath(path)) {
+        failures.push(`${file.name}: format tidak didukung (png/jpg/webp/gif/svg)`);
+        continue;
+      }
+      try {
+        const buffer = new Uint8Array(await file.arrayBuffer());
+        let binary = '';
+        for (let i = 0; i < buffer.length; i += 0x8000) {
+          binary += String.fromCharCode(...buffer.subarray(i, i + 0x8000));
+        }
+        const validated = validateImageUpload(path, btoa(binary));
+        added.push({ path, content: validated.dataUrl, bytes: validated.bytes });
+      } catch (error) {
+        failures.push(`${file.name}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (added.length > 0) {
+      const gitkeeps = new Set(added.flatMap((item) =>
+        folderAncestors(item.path).map((a) => `${a}/${GITKEEP}`)));
+      update((s) => ({
+        ...s,
+        projects: s.projects.map((p) => {
+          if (p.id !== project.id) return p;
+          const files = p.files.filter((f) => !gitkeeps.has(f.path));
+          for (const item of added) {
+            const existing = files.findIndex((f) => f.path === item.path);
+            if (existing >= 0) {
+              files[existing] = {
+                ...files[existing], content: item.content,
+                revision: files[existing].revision + 1, updatedAt: Date.now(),
+              };
+            } else {
+              files.push(makeFile(item.path, item.content));
+            }
+          }
+          return { ...p, updatedAt: Date.now(), files };
+        }),
+      }));
+      setSelectedFolder(parentFolder(added[0].path));
+      openFile(added[0].path);
+      log('success', `Gambar diunggah: ${added.map((a) => `${a.path} (${fmtBytes(a.bytes)})`).join(', ')}`);
+      addActivity({
+        projectId: project.id, kind: 'image_uploaded',
+        title: `Gambar diunggah: ${added.map((a) => a.path).join(', ')}`,
+        detail: added.map((a) => fmtBytes(a.bytes)).join(', '), status: 'ok',
+      });
+    }
+    if (failures.length > 0) {
+      log('error', `Unggah gambar gagal: ${failures.join('; ')}`);
+      window.alert(`Unggah gambar gagal:\n${failures.join('\n')}`);
+    }
+  }
+
+  function pickImages(folder: string = selectedFolder) {
+    imageTargetFolder.current = folder;
+    imageInput.current?.click();
+  }
+
+  /** Project lama: tambahkan AGENTS.md + CODING.md + skills/ yang belum ada. */
+  function addInstructionTemplates() {
+    if (!project) return;
+    const missing = missingInstructionTemplates(project.files.map((f) => f.path));
+    if (missing.length === 0) {
+      log('info', 'AGENTS.md, CODING.md, dan skills/ sudah lengkap di project ini.');
+      window.alert('AGENTS.md, CODING.md, dan skills/ sudah lengkap.');
+      return;
+    }
+    const gitkeeps = new Set(missing.flatMap((item) =>
+      folderAncestors(item.path).map((a) => `${a}/${GITKEEP}`)));
+    update((s) => ({
+      ...s,
+      projects: s.projects.map((p) => (p.id !== project.id ? p : {
+        ...p,
+        updatedAt: Date.now(),
+        files: [
+          ...p.files.filter((f) => !gitkeeps.has(f.path)),
+          ...missing.map((file) => makeFile(file.path, file.content)),
+        ],
+      })),
+    }));
+    log('success', `Template AI ditambahkan: ${missing.map((f) => f.path).join(', ')}`);
+    addActivity({
+      projectId: project.id, kind: 'instructions_added',
+      title: 'AGENTS.md + CODING.md + Skills ditambahkan',
+      detail: missing.map((f) => f.path).join(', '), status: 'ok',
+    });
+    openFile(missing[0].path);
   }
 
   function createFolder(folder: string = selectedFolder) {
@@ -1367,6 +1480,10 @@ export default function App() {
       return;
     }
     if (clean === path) return;
+    if (isImagePath(path) !== isImagePath(clean)) {
+      window.alert('Tidak bisa mengganti nama antara file gambar dan bukan gambar.');
+      return;
+    }
     const result = renameFileInFiles(project.files, path, clean);
     if (!result) {
       window.alert('Path tujuan bentrok dengan file/folder yang sudah ada.');
@@ -1793,28 +1910,80 @@ export default function App() {
 
   // ---- MCP token ----
   async function createMcpToken() {
+    const scope: 'standard' | 'full' = newTokenFullAccess ? 'full' : 'standard';
+    if (scope === 'full' && !window.confirm(
+      'Buat token Akses Penuh? AI dengan token ini dapat memakai seluruh tool: '
+      + 'buat/hapus project, folder, gambar, checkpoint, export, dan GitHub deploy '
+      + 'atas data milikmu. Token dapat dicabut kapan saja.',
+    )) return;
     const token = generateToken();
     const hash = await sha256Hex(token);
     const record = {
-      id: uid(), label: 'Claude App', tokenHash: hash, prefix: token.slice(0, 12),
+      id: uid(), label: 'Claude App', scope, tokenHash: hash, prefix: token.slice(0, 12),
       createdAt: Date.now(), expiresAt: Date.now() + 90 * 24 * 3600 * 1000,
       revokedAt: null, lastUsedAt: null,
     };
-    update((s) => ({ ...s, tokens: [record, ...s.tokens] }));
-    setNewToken(token);
     if (supabase && authEmail) {
       const { data: userData } = await supabase.auth.getUser();
       if (userData.user) {
         const { error } = await supabase.from('mcp_connections').insert({
           owner_id: userData.user.id, label: record.label, token_hash: hash,
-          prefix: record.prefix, expires_at: new Date(record.expiresAt).toISOString(),
+          prefix: record.prefix, access_scope: scope,
+          expires_at: new Date(record.expiresAt).toISOString(),
         });
-        if (error) log('error', `Token gagal disimpan: ${error.message}`);
-        else log('success', 'Token MCP tersimpan dengan aman.');
+        if (error) {
+          const message = /access_scope/.test(error.message)
+            ? 'Kolom access_scope belum ada. Jalankan migration 0006_mcp_access_scope.sql di Supabase SQL Editor, lalu buat token lagi. Token tidak dibuat.'
+            : `Token gagal disimpan: ${error.message}`;
+          log('error', message);
+          window.alert(message);
+          return;
+        }
+        log('success', scope === 'full'
+          ? 'Token Akses Penuh tersimpan dengan aman.'
+          : 'Token MCP tersimpan dengan aman.');
       }
     } else {
       log('warn', 'Token dibuat. Masuk ke akun kamu agar token ini aktif untuk koneksi MCP.');
     }
+    update((s) => ({ ...s, tokens: [record, ...s.tokens] }));
+    setNewToken(token);
+  }
+
+  /** Nyalakan/matikan Akses Penuh untuk token yang sudah ada. */
+  async function toggleTokenScope(id: string, full: boolean) {
+    const record = state.tokens.find((t) => t.id === id);
+    if (!record || record.revokedAt) return;
+    if (full && !window.confirm(
+      'Aktifkan Akses Penuh untuk token ini? AI dapat memakai seluruh tool atas '
+      + 'data milikmu, termasuk hapus project (tetap snapshot checkpoint dulu), '
+      + 'export, dan GitHub deploy. Kamu dapat mematikannya atau mencabut token kapan saja.',
+    )) return;
+    const scope: 'standard' | 'full' = full ? 'full' : 'standard';
+    if (supabase && authEmail) {
+      const { error } = await supabase.from('mcp_connections')
+        .update({ access_scope: scope }).eq('token_hash', record.tokenHash);
+      if (error) {
+        const message = /access_scope/.test(error.message)
+          ? 'Kolom access_scope belum ada. Jalankan migration 0006_mcp_access_scope.sql di Supabase SQL Editor terlebih dahulu. Akses tidak diubah.'
+          : `Gagal mengubah akses token: ${error.message}`;
+        log('error', message);
+        window.alert(message);
+        return;
+      }
+    }
+    update((s) => ({
+      ...s,
+      tokens: s.tokens.map((t) => (t.id === id ? { ...t, scope } : t)),
+    }));
+    log(full ? 'warn' : 'success', full
+      ? `Akses Penuh diaktifkan untuk token ${record.prefix}…`
+      : `Token ${record.prefix}… kembali ke akses standar.`);
+    addActivity({
+      projectId: null, kind: 'mcp_scope_changed',
+      title: full ? 'Akses Penuh token MCP diaktifkan' : 'Token MCP kembali standar',
+      detail: record.prefix, status: full ? 'warn' : 'ok',
+    });
   }
 
   async function revokeToken(id: string) {
@@ -1934,6 +2103,7 @@ export default function App() {
       if (f.path.toLowerCase().includes(q) && hits.length < 40) {
         hits.push({ path: f.path, line: 1, text: f.path });
       }
+      if (isImagePath(f.path)) return;
       (buffers[f.path] ?? f.content).split('\n').forEach((line, i) => {
         if (line.toLowerCase().includes(q) && hits.length < 40) {
           hits.push({ path: f.path, line: i + 1, text: line.trim().slice(0, 120) });
@@ -2133,6 +2303,10 @@ export default function App() {
                   onClick={(e) => { e.stopPropagation(); createFile(node.path); }}>
                   <FilePlus2 size={12} />
                 </button>
+                <button className="icon-btn !h-6 !w-6" title={`Unggah gambar ke ${node.path}`}
+                  onClick={(e) => { e.stopPropagation(); pickImages(node.path); }}>
+                  <ImagePlus size={12} />
+                </button>
                 <button className="icon-btn !h-6 !w-6" title={`Folder baru di ${node.path}`}
                   onClick={(e) => { e.stopPropagation(); createFolder(node.path); }}>
                   <FolderPlus size={12} />
@@ -2167,7 +2341,9 @@ export default function App() {
             active ? 'bg-peach font-bold' : 'hover:bg-white/70'}`}
         >
           <span className="w-[13px] shrink-0" />
-          <FileCode2 size={13} className="shrink-0 text-accent" />
+          {isImagePath(node.path)
+            ? <ImageIcon size={13} className="shrink-0 text-magenta" />
+            : <FileCode2 size={13} className="shrink-0 text-accent" />}
           <span className="min-w-0 flex-1 truncate">{node.name}</span>
           {dirtyPaths.has(node.path) && <span className="h-2 w-2 shrink-0 rounded-full bg-warn" />}
           <span className={`flex shrink-0 items-center transition-opacity ${
@@ -2200,6 +2376,8 @@ export default function App() {
       );
     }
     const versions = state.versions.filter((v) => v.projectId === project.id && v.path === activeFile.path);
+    const activeIsImage = isImageContent(activeFile.path, activeFile.content);
+    const activeImageSrc = activeIsImage ? imageSrcOf(activeFile.path, activeFile.content) : null;
     const viewportWidth = viewport === 'mobile' ? 390 : viewport === 'tablet' ? 768 : undefined;
     return (
       <div className="space-y-5">
@@ -2255,12 +2433,13 @@ export default function App() {
               </span>
               <span className="sandbox-editor-title"><Code2 size={16} className="text-accent" /> Editor Panel</span>
               <div className="ml-auto flex gap-1.5">
-                <button className="icon-btn" title="Undo" onClick={() => editorActions.current?.undo()}><Undo2 size={16} /></button>
-                <button className="icon-btn" title="Redo" onClick={() => editorActions.current?.redo()}><Redo2 size={16} /></button>
-                <button className="icon-btn" title="Find & Replace" onClick={() => editorActions.current?.findReplace()}><Search size={16} /></button>
-                <button className="icon-btn" title="Format" onClick={() => editorActions.current?.format()}><AlignLeft size={16} /></button>
-                <button className="icon-btn" title="Copy isi file" onClick={async () => {
-                  await editorActions.current?.copyAll();
+                <button className="icon-btn" title="Undo" disabled={activeIsImage} onClick={() => editorActions.current?.undo()}><Undo2 size={16} /></button>
+                <button className="icon-btn" title="Redo" disabled={activeIsImage} onClick={() => editorActions.current?.redo()}><Redo2 size={16} /></button>
+                <button className="icon-btn" title="Find & Replace" disabled={activeIsImage} onClick={() => editorActions.current?.findReplace()}><Search size={16} /></button>
+                <button className="icon-btn" title="Format" disabled={activeIsImage} onClick={() => editorActions.current?.format()}><AlignLeft size={16} /></button>
+                <button className="icon-btn" title={activeIsImage ? 'Copy path gambar' : 'Copy isi file'} onClick={async () => {
+                  if (activeIsImage) await navigator.clipboard.writeText(activeFile.path);
+                  else await editorActions.current?.copyAll();
                   log('info', `${activeFile.path} disalin ke clipboard.`);
                 }}><Copy size={16} /></button>
                 <button className="icon-btn !text-err" title="Hapus file" onClick={deleteActiveFile}><Trash2 size={16} /></button>
@@ -2273,6 +2452,7 @@ export default function App() {
                   <span className="text-xs font-extrabold uppercase tracking-wide text-sub">Explorer</span>
                   <span className="flex items-center gap-1">
                     <button className="icon-btn !h-7 !w-7" title="File baru" onClick={() => createFile()}><FilePlus2 size={14} /></button>
+                    <button className="icon-btn !h-7 !w-7" title="Unggah gambar (maks 5 MB)" onClick={() => pickImages()}><ImagePlus size={14} /></button>
                     <button className="icon-btn !h-7 !w-7" title="Folder baru" onClick={() => createFolder()}><FolderPlus size={14} /></button>
                   </span>
                 </div>
@@ -2289,6 +2469,16 @@ export default function App() {
                     <p className="px-2 py-3 text-xs text-sub">Belum ada file.</p>
                   )}
                 </div>
+                <input ref={imageInput} type="file" accept={IMAGE_ACCEPT} multiple className="hidden"
+                  aria-label="Unggah gambar"
+                  onChange={(e) => {
+                    if (e.target.files) void uploadImages(e.target.files, imageTargetFolder.current);
+                    e.target.value = '';
+                  }} />
+                <button className="btn-ghost mt-3 w-full !py-2 text-xs" onClick={addInstructionTemplates}
+                  title="Tambahkan aturan AI bawaan tanpa menimpa file yang sudah ada">
+                  <BookOpenCheck size={14} /> AGENTS.md + CODING.md + Skills
+                </button>
                 <input className="input mt-3 !py-2 text-xs" placeholder="Search in files…"
                   value={fileSearch} onChange={(e) => setFileSearch(e.target.value)} />
                 <div className="scroll-thin mt-2 max-h-40 space-y-1 overflow-auto">
@@ -2307,12 +2497,12 @@ export default function App() {
                       <div key={v.id} className="mb-1 flex items-center gap-1 rounded-lg bg-white/60 p-1.5 text-[11px]">
                         <span className="font-mono">rev {v.revision}</span>
                         <span className="text-sub">{v.source}</span>
-                        <button className="ml-auto font-bold text-accent" title="Diff vs sekarang"
+                        {!activeIsImage && <button className="ml-auto font-bold text-accent" title="Diff vs sekarang"
                           onClick={() => setDiffTarget({
                             path: v.path, before: v.content,
                             after: buffers[v.path] ?? activeFile.content, label: `rev ${v.revision} vs sekarang`,
-                          })}>Diff</button>
-                        <button className="font-bold text-accent" title="Restore"
+                          })}>Diff</button>}
+                        <button className={`${activeIsImage ? 'ml-auto' : ''} font-bold text-accent`} title="Restore"
                           onClick={() => restoreVersion(v.path, v.content, v.revision)}>
                           <RotateCcw size={12} />
                         </button>
@@ -2339,6 +2529,18 @@ export default function App() {
                   ))}
                   <button className="icon-btn !h-7 !w-7 shrink-0" title="File baru" onClick={() => createFile()}><Plus size={14} /></button>
                 </div>
+                {activeIsImage ? (
+                  <div className="sandbox-code flex w-full flex-col items-center justify-center gap-3 overflow-hidden rounded-2xl border border-line/40 bg-editor p-4"
+                    style={{ height: editorHeight }}>
+                    {activeImageSrc
+                      ? <img src={activeImageSrc} alt={activeFile.path}
+                          className="max-h-[calc(100%-3rem)] max-w-full rounded-xl object-contain shadow-soft" />
+                      : <ImageIcon size={48} className="text-sub" />}
+                    <p className="max-w-full truncate font-mono text-xs text-white/80" title={activeFile.path}>
+                      {activeFile.path} · {imageMimeOf(activeFile.path)} · {fmtBytes(imageByteLength(activeFile.path, activeFile.content))}
+                    </p>
+                  </div>
+                ) : (
                 <div className="sandbox-code w-full overflow-hidden rounded-2xl border border-line/40 bg-editor" style={{ height: editorHeight }}>
                   <CodeEditor
                     key={`${project.id}:${activeFile.path}`}
@@ -2357,10 +2559,20 @@ export default function App() {
                     onReady={(actions) => { editorActions.current = actions; }}
                   />
                 </div>
+                )}
                 <div className="sandbox-status mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-sub">
-                  <span>{(buffers[activeFile.path] ?? activeFile.content).split('\n').length} lines</span>
-                  <span>Ln {cursor.line}, Col {cursor.column}</span>
-                  <span className="uppercase">{languageOf(activeFile.path)}</span>
+                  {activeIsImage ? (
+                    <>
+                      <span>{fmtBytes(imageByteLength(activeFile.path, activeFile.content))}</span>
+                      <span className="uppercase">{imageMimeOf(activeFile.path)}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>{(buffers[activeFile.path] ?? activeFile.content).split('\n').length} lines</span>
+                      <span>Ln {cursor.line}, Col {cursor.column}</span>
+                      <span className="uppercase">{languageOf(activeFile.path)}</span>
+                    </>
+                  )}
                   <span>revision {activeFile.revision}</span>
                   {aiTyping && (
                     <span className="chip bg-magenta/20 text-magenta" aria-live="polite">
@@ -2368,8 +2580,14 @@ export default function App() {
                     </span>
                   )}
                   <button className="ml-auto font-bold text-accent" onClick={() => {
-                    downloadBlob(new Blob([buffers[activeFile.path] ?? activeFile.content], { type: 'text/plain' }),
-                      activeFile.path.split('/').pop() ?? 'file.txt');
+                    if (activeIsImage && activeImageSrc) {
+                      // Unduh biner asli, bukan teks data URL.
+                      void fetch(activeImageSrc).then((r) => r.blob()).then((blob) =>
+                        downloadBlob(blob, activeFile.path.split('/').pop() ?? 'gambar'));
+                    } else {
+                      downloadBlob(new Blob([buffers[activeFile.path] ?? activeFile.content], { type: 'text/plain' }),
+                        activeFile.path.split('/').pop() ?? 'file.txt');
+                    }
                   }}>Download file</button>
                 </div>
               </div>
@@ -2590,7 +2808,7 @@ export default function App() {
             </div>
             <div className="glass-soft p-4">
               <p className="text-xs font-bold uppercase text-sub">Tools</p>
-              <p className="mt-1 font-extrabold">26 tools project/file/task/workspace</p>
+              <p className="mt-1 font-extrabold">33 tools project/file/task/workspace</p>
             </div>
           </div>
           <div className="glass-soft mt-4 flex flex-wrap items-center gap-3 p-4">
@@ -2607,9 +2825,38 @@ export default function App() {
           </ol>
         </section>
         <section className="glass p-5">
+          <h3 className="mb-2 flex items-center gap-2 font-extrabold">
+            <ShieldCheck size={18} className="text-accent" /> Pintu Akses AI
+          </h3>
+          <div className="grid gap-3 text-sm md:grid-cols-2">
+            <div className="glass-soft p-4">
+              <p className="font-extrabold">Token Standar</p>
+              <p className="mt-1 text-sub">
+                Baca/tulis file dan gambar, task, checkpoint, serta membaca
+                AGENTS.md, CODING.md, dan skills/ project milikmu.
+              </p>
+            </div>
+            <div className="rounded-2xl border border-warn bg-warn/10 p-4">
+              <p className="font-extrabold">Token Akses Penuh</p>
+              <p className="mt-1 text-sub">
+                Seluruh tool: buat/hapus project (hapus tetap snapshot checkpoint
+                dulu), folder, pulihkan checkpoint, export project, dan picu
+                GitHub deploy. Hanya data milikmu, aktivitas tercatat, token
+                dapat dicabut kapan saja. Berikan hanya ke AI yang kamu percaya.
+              </p>
+            </div>
+          </div>
+        </section>
+        <section className="glass p-5">
           <div className="mb-3 flex flex-wrap items-center gap-3">
             <h3 className="font-extrabold">Token MCP</h3>
-            <button className="btn-primary ml-auto" onClick={() => void createMcpToken()}>
+            <label className="chip ml-auto cursor-pointer bg-warn/15 text-ink"
+              title="Token baru langsung Akses Penuh">
+              <input type="checkbox" checked={newTokenFullAccess}
+                onChange={(e) => setNewTokenFullAccess(e.target.checked)} />
+              Akses Penuh untuk token baru
+            </label>
+            <button className="btn-primary" onClick={() => void createMcpToken()}>
               <KeyRound size={16} /> Buat Token
             </button>
           </div>
@@ -2631,11 +2878,24 @@ export default function App() {
             <div key={t.id} className="glass-soft mb-2 flex flex-wrap items-center gap-3 p-3 text-sm">
               <KeyRound size={16} className="text-accent" />
               <span className="font-mono">{t.prefix}…</span>
+              {t.scope === 'full'
+                ? <span className="chip bg-warn/25 font-extrabold text-warn">Akses Penuh</span>
+                : <span className="chip bg-white/70 text-sub">Standar</span>}
               <span className="text-sub">dibuat {fmtTime(t.createdAt)}</span>
               <span className="text-sub">{t.expiresAt ? `kedaluwarsa ${fmtTime(t.expiresAt)}` : 'tanpa expiry'}</span>
               {t.revokedAt
-                ? <span className="chip bg-err/15 text-err">Dicabut</span>
-                : <button className="btn-ghost ml-auto !px-3 !py-1.5 text-xs" onClick={() => void revokeToken(t.id)}>Cabut</button>}
+                ? <span className="chip ml-auto bg-err/15 text-err">Dicabut</span>
+                : (
+                  <span className="ml-auto flex flex-wrap items-center gap-2">
+                    <label className="chip cursor-pointer bg-white/70 text-ink"
+                      title="Seluruh tool MCP untuk token ini">
+                      <input type="checkbox" checked={t.scope === 'full'}
+                        onChange={(e) => void toggleTokenScope(t.id, e.target.checked)} />
+                      Akses Penuh
+                    </label>
+                    <button className="btn-ghost !px-3 !py-1.5 text-xs" onClick={() => void revokeToken(t.id)}>Cabut</button>
+                  </span>
+                )}
             </div>
           ))}
         </section>

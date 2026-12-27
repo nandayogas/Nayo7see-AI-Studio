@@ -58,6 +58,8 @@ create table if not exists public.mcp_connections (
   label text not null default 'Claude App',
   token_hash text not null unique,
   prefix text not null default '',
+  access_scope text not null default 'standard'
+    check (access_scope in ('standard', 'full')),
   expires_at timestamptz,
   revoked_at timestamptz,
   last_used_at timestamptz,
