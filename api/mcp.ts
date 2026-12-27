@@ -14,7 +14,7 @@ import { handleJsonRpc, isSafeProjectPath, type JsonRpcRequest, type McpAccessSc
 import { deployProjectToGithub, maybeAutoDeploy } from './_githubDeploy.js';
 import JSZip from 'jszip';
 import { imageByteLength, isImageContent, isImagePath, parseImageDataUrl } from './_imageCore.js';
-import { INSTRUCTION_TEMPLATES, missingInstructionTemplates } from './_templates.js';
+import { normalizeBrain, resolveInstructions } from './_templates.js';
 
 interface VercelRequest {
   method?: string;
@@ -98,15 +98,10 @@ function makeAdapter(db: SupabaseClient): McpDbAdapter {
           content: "console.log('Nayo7See project ready');\n",
           revision: 1,
         },
-        // Aturan AI bawaan: AGENTS.md + CODING.md + skills/ sejak lahir.
-        ...INSTRUCTION_TEMPLATES.map((file) => ({
-          project_id: projectId, owner_id: userId,
-          path: file.path, content: file.content, revision: 1,
-        })),
       ]);
       return {
         ...(data as Record<string, unknown>),
-        instructions: 'Call get_project_instructions and follow AGENTS.md, CODING.md, and skills/ before modifying files.',
+        instructions: 'Call get_project_instructions and follow the owner Otak AI (AGENTS.md, CODING.md, skills) before modifying files. Project files do not carry the brain; it lives in the Otak AI menu.',
       };
     },
     async getProject(userId, projectId) {
@@ -289,27 +284,20 @@ function makeAdapter(db: SupabaseClient): McpDbAdapter {
         .order('path');
       if (error) throw new Error(error.message);
       const files = (data ?? []) as { path: string; content: string }[];
-      // Project lama yang belum punya template: tambahkan yang kurang
-      // (tidak pernah menimpa file yang sudah ada), lalu kembalikan isinya.
-      const missing = missingInstructionTemplates(files.map((f) => f.path));
-      if (missing.length > 0) {
-        const { error: insertError } = await db.from('project_files').insert(
-          missing.map((file) => ({
-            project_id: projectId, owner_id: userId,
-            path: file.path, content: file.content, revision: 1,
-          })),
-        );
-        if (!insertError) files.push(...missing);
-      }
-      const byPath = new Map(files.map((f) => [f.path, f.content]));
+      // Otak AI akun dari menu "Otak AI". Tanpa migration 0007 (tabel belum
+      // ada) atau belum pernah diedit: otak bawaan tetap dikembalikan.
+      let brain: unknown = null;
+      const brainRes = await db.from('ai_brains')
+        .select('agents_md,coding_md,skills,updated_at')
+        .eq('owner_id', userId).maybeSingle();
+      if (!brainRes.error && brainRes.data) brain = brainRes.data;
+      const resolved = resolveInstructions(brain, files);
       return {
-        agents_md: byPath.get('AGENTS.md') ?? null,
-        coding_md: byPath.get('CODING.md') ?? null,
-        skills: files
-          .filter((f) => /^skills\/[^/]+\/SKILL\.md$/.test(f.path))
-          .map((f) => ({ path: f.path, content: f.content })),
-        added_missing_templates: missing.map((f) => f.path),
-        instruction: 'Follow AGENTS.md and CODING.md, and use the relevant skill above, before modifying any file.',
+        ...resolved,
+        brain_customized: normalizeBrain(brain).updatedAt > 0,
+        instruction: 'Follow AGENTS.md and CODING.md above (the owner Otak AI, '
+          + 'or the project override when source is "project"), and use the '
+          + 'relevant skill, before modifying any file.',
       };
     },
     async searchCode(userId, projectId, query) {

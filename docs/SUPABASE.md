@@ -113,3 +113,12 @@ disimpan. Tanpa migration ini token standar tetap bekerja dan tool Akses
 Penuh ditolak dengan pesan jelas (gagal aman, tidak diam-diam memberi
 akses). Instalasi baru dari `0001_init.sql` versi terbaru sudah mencakup
 kolom `access_scope`.
+
+## Otak AI per akun (migration 0007)
+
+Jalankan `supabase/migrations/0007_ai_brain.sql` sekali di SQL Editor agar
+editan menu **Otak AI** (AGENTS.md, CODING.md, skills) tersimpan per akun
+di tabel `ai_brains` dan dibaca konektor MCP untuk semua project. Tanpa
+migration ini otak bawaan tetap jalan, editan tersimpan lokal di browser,
+dan halaman Otak AI menampilkan status cloud belum aktif. Instalasi baru
+dari `0001_init.sql` versi terbaru sudah mencakup tabel ini.

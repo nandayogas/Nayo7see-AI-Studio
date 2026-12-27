@@ -6,7 +6,7 @@ import {
   CheckCircle2, AlertTriangle, Info, XCircle, Crown, Sparkles, KeyRound, ShieldCheck, LogOut,
   ArrowLeft, Pencil, Files, GitCompareArrows, RotateCcw, TerminalSquare, Activity, CircleDot, Sun, Moon,
   Folder, FolderOpen, FolderPlus, FolderInput, ChevronRight, Check, Lock, Github, Rocket, Unlink,
-  ImagePlus, Image as ImageIcon, BookOpenCheck,
+  ImagePlus, Image as ImageIcon, Brain,
 } from 'lucide-react';
 import CodeEditor, { type AiTypingRequest, type EditorActions } from './components/CodeEditor';
 import type {
@@ -50,7 +50,10 @@ import {
   IMAGE_ACCEPT, imageByteLength, imageMimeOf, imageSrcOf, isImageContent, isImagePath,
   validateImageUpload,
 } from './lib/image';
-import { missingInstructionTemplates } from './lib/templates';
+import {
+  defaultBrain, normalizeBrain, skillNameSlug,
+  MAX_BRAIN_SKILLS, type AiBrain,
+} from './lib/templates';
 import {
   animateBannerEnter, animateDrawerItems, animateModalEnter, animatePageEnter, animateStatusDots,
 } from './lib/anim';
@@ -69,6 +72,7 @@ const NAV: { page: Page; label: string; icon: typeof LayoutDashboard }[] = [
   { page: 'projects', label: 'My Projects', icon: FolderGit2 },
   { page: 'workspace', label: 'Workspace', icon: Code2 },
   { page: 'agent', label: 'AI Agent', icon: Bot },
+  { page: 'brain', label: 'Otak AI', icon: Brain },
   { page: 'mcp', label: 'MCP Connections', icon: PlugZap },
   { page: 'github', label: 'GitHub', icon: Github },
   { page: 'history', label: 'Task History', icon: History },
@@ -139,6 +143,12 @@ export default function App() {
   const [ghMessage, setGhMessage] = useState<string | null>(null);
   // Target panel GitHub; null berarti ikuti project aktif Workspace.
   const [ghProjectId, setGhProjectId] = useState<string | null>(null);
+  // Menu Otak AI: draft editan sebelum disimpan, pilihan bagian, status cloud.
+  const [brainDraft, setBrainDraft] = useState<AiBrain | null>(null);
+  const [brainSection, setBrainSection] = useState<string>('agents');
+  const [brainMessage, setBrainMessage] = useState<string | null>(null);
+  const [brainSaving, setBrainSaving] = useState(false);
+  const [brainCloudReady, setBrainCloudReady] = useState<boolean | null>(null);
   const ghAutoAttemptRef = useRef<Map<string, string>>(new Map());
   const [syncing, setSyncing] = useState(false);
   const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
@@ -1398,37 +1408,6 @@ export default function App() {
     imageInput.current?.click();
   }
 
-  /** Project lama: tambahkan AGENTS.md + CODING.md + skills/ yang belum ada. */
-  function addInstructionTemplates() {
-    if (!project) return;
-    const missing = missingInstructionTemplates(project.files.map((f) => f.path));
-    if (missing.length === 0) {
-      log('info', 'AGENTS.md, CODING.md, dan skills/ sudah lengkap di project ini.');
-      window.alert('AGENTS.md, CODING.md, dan skills/ sudah lengkap.');
-      return;
-    }
-    const gitkeeps = new Set(missing.flatMap((item) =>
-      folderAncestors(item.path).map((a) => `${a}/${GITKEEP}`)));
-    update((s) => ({
-      ...s,
-      projects: s.projects.map((p) => (p.id !== project.id ? p : {
-        ...p,
-        updatedAt: Date.now(),
-        files: [
-          ...p.files.filter((f) => !gitkeeps.has(f.path)),
-          ...missing.map((file) => makeFile(file.path, file.content)),
-        ],
-      })),
-    }));
-    log('success', `Template AI ditambahkan: ${missing.map((f) => f.path).join(', ')}`);
-    addActivity({
-      projectId: project.id, kind: 'instructions_added',
-      title: 'AGENTS.md + CODING.md + Skills ditambahkan',
-      detail: missing.map((f) => f.path).join(', '), status: 'ok',
-    });
-    openFile(missing[0].path);
-  }
-
   function createFolder(folder: string = selectedFolder) {
     if (!project) return;
     const input = window.prompt(
@@ -2475,9 +2454,9 @@ export default function App() {
                     if (e.target.files) void uploadImages(e.target.files, imageTargetFolder.current);
                     e.target.value = '';
                   }} />
-                <button className="btn-ghost mt-3 w-full !py-2 text-xs" onClick={addInstructionTemplates}
-                  title="Tambahkan aturan AI bawaan tanpa menimpa file yang sudah ada">
-                  <BookOpenCheck size={14} /> AGENTS.md + CODING.md + Skills
+                <button className="btn-ghost mt-3 w-full !py-2 text-xs" onClick={() => setPage('brain')}
+                  title="Aturan AI tinggal di menu Otak AI, berlaku untuk semua project">
+                  <Brain size={14} /> Otak AI: AGENTS + CODING + Skills
                 </button>
                 <input className="input mt-3 !py-2 text-xs" placeholder="Search in files…"
                   value={fileSearch} onChange={(e) => setFileSearch(e.target.value)} />
@@ -2789,6 +2768,245 @@ export default function App() {
     );
   }
 
+
+  // ---- Otak AI: AGENTS.md + CODING.md + skills per akun ----
+  // Tersimpan lokal selalu; bila login juga cloud (tabel ai_brains,
+  // migration 0007). Tanpa migration editan tetap lokal dan otak bawaan
+  // tetap dipakai konektor — gagal aman, tidak ada yang hilang diam-diam.
+  const saveBrainCloud = useCallback(async (
+    brain: AiBrain, userId: string,
+  ): Promise<string | null> => {
+    if (!supabase) return 'cloud belum terhubung';
+    const { error } = await supabase.from('ai_brains').upsert({
+      owner_id: userId,
+      agents_md: brain.agentsMd,
+      coding_md: brain.codingMd,
+      skills: brain.skills,
+      updated_at: new Date(brain.updatedAt).toISOString(),
+    }, { onConflict: 'owner_id' });
+    return error ? error.message : null;
+  }, []);
+
+  useEffect(() => {
+    if (!supabase || !authUserId) { setBrainCloudReady(null); return; }
+    let cancelled = false;
+    void (async () => {
+      const { data, error } = await supabase.from('ai_brains')
+        .select('agents_md,coding_md,skills,updated_at')
+        .eq('owner_id', authUserId).maybeSingle();
+      if (cancelled) return;
+      if (error) {
+        // Migration 0007 belum dijalankan: otak lokal/bawaan tetap jalan.
+        setBrainCloudReady(false);
+        return;
+      }
+      setBrainCloudReady(true);
+      const local = stateRef.current.brain;
+      if (data) {
+        const cloud = normalizeBrain(data);
+        if (cloud.updatedAt >= local.updatedAt) {
+          if (JSON.stringify(cloud) !== JSON.stringify(local)) {
+            update((st) => ({ ...st, brain: cloud }));
+          }
+        } else {
+          // Editan lokal lebih baru (mis. dibuat sebelum login): unggah.
+          const err = await saveBrainCloud(local, authUserId);
+          if (!cancelled && err) setBrainCloudReady(false);
+        }
+      } else if (local.updatedAt > 0) {
+        const err = await saveBrainCloud(local, authUserId);
+        if (!cancelled && err) setBrainCloudReady(false);
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authUserId]);
+
+  const brain = brainDraft ?? state.brain;
+  const brainDirty = brainDraft !== null
+    && JSON.stringify({ ...brainDraft, updatedAt: 0 })
+      !== JSON.stringify({ ...state.brain, updatedAt: 0 });
+
+  function editBrain(next: AiBrain) {
+    setBrainDraft(next);
+    setBrainMessage(null);
+  }
+
+  async function saveBrain() {
+    const names = brain.skills.map((item) => skillNameSlug(item.name));
+    if (names.some((name) => !name)) {
+      setBrainMessage('Nama skill tidak boleh kosong.');
+      return;
+    }
+    if (new Set(names).size !== names.length) {
+      setBrainMessage('Ada nama skill yang sama. Buat setiap nama unik.');
+      return;
+    }
+    const saved: AiBrain = {
+      ...brain,
+      skills: brain.skills.map((item, i) => ({ ...item, name: names[i] })),
+      updatedAt: Date.now(),
+    };
+    update((st) => ({ ...st, brain: saved }));
+    setBrainDraft(null);
+    if (authUserId) {
+      setBrainSaving(true);
+      const err = await saveBrainCloud(saved, authUserId);
+      setBrainSaving(false);
+      if (err) {
+        setBrainCloudReady(false);
+        setBrainMessage('Tersimpan di browser ini. Simpan ke cloud belum bisa — jalankan migration 0007_ai_brain.sql di Supabase, lalu simpan lagi.');
+        log('warn', `Otak AI tersimpan lokal, cloud gagal: ${err}`);
+        return;
+      }
+      setBrainCloudReady(true);
+      setBrainMessage('Otak AI tersimpan di akunmu dan berlaku untuk semua project.');
+    } else {
+      setBrainMessage('Otak AI tersimpan di browser ini. Masuk dengan akun agar tersimpan di cloud dan dibaca konektor.');
+    }
+    log('success', 'Otak AI diperbarui.');
+    addActivity({
+      projectId: null, kind: 'brain_updated', title: 'Otak AI diperbarui',
+      detail: `${saved.skills.length} skill`, status: 'ok',
+    });
+  }
+
+  function addBrainSkill() {
+    if (brain.skills.length >= MAX_BRAIN_SKILLS) {
+      setBrainMessage(`Maksimal ${MAX_BRAIN_SKILLS} skill.`);
+      return;
+    }
+    const input = window.prompt('Nama skill baru (contoh: toko-online):');
+    if (!input?.trim()) return;
+    const name = skillNameSlug(input);
+    if (!name) { setBrainMessage('Nama skill tidak valid.'); return; }
+    if (brain.skills.some((item) => item.name === name)) {
+      setBrainMessage(`Skill ${name} sudah ada.`);
+      return;
+    }
+    const skill = {
+      id: uid(), name,
+      content: `---\nname: ${name}\ndescription: Jelaskan kapan skill ini dipakai.\n---\n\n# Skill: ${name}\n\nTulis aturan dan langkahnya di sini.\n`,
+    };
+    editBrain({ ...brain, skills: [...brain.skills, skill] });
+    setBrainSection(skill.id);
+  }
+
+  function renderBrain() {
+    const activeSkill = brain.skills.find((item) => item.id === brainSection) ?? null;
+    const sectionButton = (key: string, label: string, hint: string) => (
+      <button key={key} type="button"
+        className={`w-full rounded-2xl p-3 text-left transition ${brainSection === key ? 'bg-gradient-to-r from-violet/25 to-magenta/25 shadow-soft' : 'bg-white/50 hover:bg-white/80'}`}
+        onClick={() => setBrainSection(key)}>
+        <span className="block truncate font-mono text-sm font-extrabold">{label}</span>
+        <span className="block truncate text-xs text-sub">{hint}</span>
+      </button>
+    );
+    return (
+      <div className="space-y-5">
+        <section className="glass p-5">
+          <div className="flex flex-wrap items-center gap-3">
+            <h3 className="flex items-center gap-2 text-lg font-extrabold">
+              <Brain className="text-accent" /> Otak AI
+            </h3>
+            <span className={`chip ${brain.updatedAt > 0 ? 'bg-ok/15 text-ok' : 'bg-white/70 text-sub'}`}>
+              {brain.updatedAt > 0 ? 'Versi editanmu' : 'Versi bawaan'}
+            </span>
+            <span className="chip bg-white/70 text-sub">
+              {authUserId
+                ? brainCloudReady === false ? 'Cloud belum aktif (migration 0007)' : 'Tersimpan per akun'
+                : 'Tanpa akun: tersimpan di browser'}
+            </span>
+            {brainDirty && <span className="chip bg-warn/25 text-[#9a6a14]">Belum disimpan</span>}
+            <span className="ml-auto flex flex-wrap gap-2">
+              <button type="button" className="btn-ghost !py-2 text-sm"
+                onClick={() => {
+                  if (window.confirm('Kembalikan Otak AI ke versi bawaan? Editanmu diganti setelah disimpan.')) {
+                    editBrain(defaultBrain());
+                    setBrainSection('agents');
+                  }
+                }}>
+                <RotateCcw size={15} /> Bawaan
+              </button>
+              <button type="button" className="btn-primary !py-2 text-sm"
+                disabled={!brainDirty || brainSaving} onClick={() => void saveBrain()}>
+                <Save size={15} /> {brainSaving ? 'Menyimpan…' : 'Simpan Otak AI'}
+              </button>
+            </span>
+          </div>
+          <p className="mt-2 max-w-3xl text-sm text-sub">
+            Ini otak yang wajib dibaca AI sebelum ngoding: aturan kerja,
+            standar coding, dan skills. Berlaku untuk <b>semua project-mu</b>,
+            tidak tampil di explorer project. Project yang punya AGENTS.md
+            sendiri menimpa aturan ini untuk project itu saja.
+          </p>
+          {brainMessage && (
+            <p className="mt-3 rounded-2xl bg-accent/10 p-3 text-sm font-bold">{brainMessage}</p>
+          )}
+          <div className="mt-4 grid gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
+            <div className="space-y-2">
+              {sectionButton('agents', 'AGENTS.md', 'Aturan kerja AI')}
+              {sectionButton('coding', 'CODING.md', 'Standar coding')}
+              <p className="px-1 pt-2 text-xs font-extrabold uppercase tracking-wide text-sub">
+                Skills ({brain.skills.length})
+              </p>
+              {brain.skills.map((item) => sectionButton(item.id, item.name, `skills/${item.name}/SKILL.md`))}
+              <button type="button" className="btn-ghost w-full !py-2 text-sm" onClick={addBrainSkill}>
+                <Plus size={15} /> Tambah Skill
+              </button>
+            </div>
+            <div className="min-w-0">
+              {activeSkill ? (
+                <>
+                  <div className="mb-2 flex flex-wrap items-center gap-2">
+                    <input className="input min-w-0 flex-1 font-mono text-sm" aria-label="Nama skill"
+                      value={activeSkill.name}
+                      onChange={(e) => editBrain({
+                        ...brain,
+                        skills: brain.skills.map((item) => (item.id === activeSkill.id
+                          ? { ...item, name: e.target.value } : item)),
+                      })} />
+                    <button type="button" className="btn-ghost !py-2 text-sm !text-err"
+                      onClick={() => {
+                        if (!window.confirm(`Hapus skill ${activeSkill.name}?`)) return;
+                        editBrain({
+                          ...brain,
+                          skills: brain.skills.filter((item) => item.id !== activeSkill.id),
+                        });
+                        setBrainSection('agents');
+                      }}>
+                      <Trash2 size={15} /> Hapus Skill
+                    </button>
+                  </div>
+                  <textarea className="input min-h-[480px] w-full font-mono text-sm leading-6"
+                    aria-label={`Isi skill ${activeSkill.name}`} spellCheck={false}
+                    value={activeSkill.content}
+                    onChange={(e) => editBrain({
+                      ...brain,
+                      skills: brain.skills.map((item) => (item.id === activeSkill.id
+                        ? { ...item, content: e.target.value } : item)),
+                    })} />
+                </>
+              ) : (
+                <textarea className="input min-h-[480px] w-full font-mono text-sm leading-6"
+                  aria-label={brainSection === 'coding' ? 'Isi CODING.md' : 'Isi AGENTS.md'}
+                  spellCheck={false}
+                  value={brainSection === 'coding' ? brain.codingMd : brain.agentsMd}
+                  onChange={(e) => editBrain(brainSection === 'coding'
+                    ? { ...brain, codingMd: e.target.value }
+                    : { ...brain, agentsMd: e.target.value })} />
+              )}
+              <p className="mt-2 text-xs text-sub">
+                Format Markdown. Perubahan berlaku setelah tombol Simpan Otak AI ditekan,
+                dan AI membacanya pada perintah berikutnya.
+              </p>
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
   function renderMcp() {
     return (
       <div className="space-y-5">
@@ -2833,7 +3051,7 @@ export default function App() {
               <p className="font-extrabold">Token Standar</p>
               <p className="mt-1 text-sub">
                 Baca/tulis file dan gambar, task, checkpoint, serta membaca
-                AGENTS.md, CODING.md, dan skills/ project milikmu.
+                Otak AI milikmu (AGENTS.md, CODING.md, dan skills).
               </p>
             </div>
             <div className="rounded-2xl border border-warn bg-warn/10 p-4">
@@ -3731,6 +3949,7 @@ export default function App() {
           {page === 'projects' && renderProjects()}
           {page === 'workspace' && renderWorkspace()}
           {page === 'agent' && renderAgent()}
+          {page === 'brain' && renderBrain()}
           {page === 'mcp' && renderMcp()}
           {page === 'github' && renderGithub()}
           {page === 'history' && renderHistory()}

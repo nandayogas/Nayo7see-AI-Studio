@@ -8,15 +8,22 @@ Transport: Streamable HTTP, JSON-RPC 2.0 (`initialize`, `tools/list`,
 file (structure/list/read/create/update/delete/rename/search/diff/versions),
 gambar (`upload_image`: base64/data URL png/jpg/webp/gif/svg maks 5 MB ke
 path seperti `assets/hero.png`, lalu referensikan normal di HTML/CSS),
-instruksi (`get_project_instructions`: AGENTS.md + CODING.md + skills/
-sekaligus — wajib dibaca AI sebelum mengubah file), task
+instruksi (`get_project_instructions`: Otak AI pemilik akun — AGENTS.md +
+CODING.md + skills dari menu Otak AI — sekaligus, wajib dibaca AI sebelum
+mengubah file), task
 (create/get/list/update status), checkpoint (save/list/get/resume/restore),
 folder (create/delete), export project ZIP, picu GitHub deploy, workspace
 (metadata/report activity/report build result).
 
-Setiap project baru otomatis berisi `AGENTS.md`, `CODING.md`, dan
-`skills/` (landing-page, ui-design, debugging). Instruksi server MCP juga
-memerintahkan AI membacanya sebelum mengubah file.
+Otak AI (AGENTS.md, CODING.md, dan skills landing-page/ui-design/debugging)
+tinggal di menu **Otak AI** per akun, bukan file di explorer project.
+Project baru bersih dari file aturan. User dapat mengedit otak dan
+menambah/menghapus skill di menu itu; berlaku untuk semua project-nya.
+Project yang punya `AGENTS.md`/`CODING.md`/`skills/<nama>/SKILL.md` sendiri
+menimpa versi akun untuk project itu saja. Instruksi server MCP juga
+memerintahkan AI membacanya sebelum mengubah file. Editannya tersimpan
+cloud lewat migration `0007_ai_brain.sql`; tanpa migration otak bawaan
+tetap dikembalikan konektor dan editan tersimpan lokal di browser.
 
 ## Pintu Akses AI: token Standar vs Akses Penuh
 

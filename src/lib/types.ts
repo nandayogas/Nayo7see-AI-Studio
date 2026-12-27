@@ -1,6 +1,10 @@
+import type { AiBrain } from './templates';
+
 export type Page =
-  | 'dashboard' | 'projects' | 'workspace' | 'agent'
+  | 'dashboard' | 'projects' | 'workspace' | 'agent' | 'brain'
   | 'mcp' | 'github' | 'history' | 'checkpoints' | 'settings';
+
+export type { AiBrain, AiSkill } from './templates';
 
 export interface ProjectFile {
   id: string;
@@ -115,6 +119,8 @@ export interface StudioState {
   checkpoints: Checkpoint[];
   activities: ActivityEvent[];
   tokens: McpTokenRecord[];
+  /** Otak AI akun: AGENTS.md + CODING.md + skills untuk semua project. */
+  brain: AiBrain;
   settings: StudioSettings;
   activeProjectId: string | null;
 }

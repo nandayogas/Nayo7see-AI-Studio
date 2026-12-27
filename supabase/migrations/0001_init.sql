@@ -317,3 +317,18 @@ create table if not exists public.project_github_links (
 create index if not exists project_github_links_owner_idx
   on public.project_github_links (owner_id);
 alter table public.project_github_links enable row level security;
+
+-- Otak AI per akun (sama dengan 0007_ai_brain.sql): AGENTS.md + CODING.md
+-- + skills dari menu "Otak AI", berlaku untuk semua project pemiliknya.
+create table if not exists public.ai_brains (
+  owner_id uuid primary key references auth.users (id) on delete cascade,
+  agents_md text not null default '',
+  coding_md text not null default '',
+  skills jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+alter table public.ai_brains enable row level security;
+create policy "own ai brain" on public.ai_brains
+  for all using (auth.uid() = owner_id) with check (auth.uid() = owner_id);
+alter publication supabase_realtime add table public.ai_brains;

@@ -8,7 +8,7 @@ import { isImagePath, validateImageUpload } from './_imageCore.js';
 
 export const MCP_SERVER_INSTRUCTIONS = [
   'You are coding inside Nayo7See AI Studio projects.',
-  'BEFORE modifying any file in a project, call get_project_instructions for that project and follow AGENTS.md, CODING.md, and the relevant skill in skills/.',
+  'BEFORE modifying any file in a project, call get_project_instructions for that project and follow the owner Otak AI it returns (AGENTS.md, CODING.md, and the relevant skill). The brain lives in the Studio Otak AI menu, not in project files; a project AGENTS.md overrides it for that project.',
   'Read existing files before writing; make small focused diffs; never leave placeholders, TODOs, or fake/decorative features.',
   'To add images, use upload_image with base64 or a data URL (png/jpg/webp/gif/svg, max 5 MB) to a path like assets/hero.png, then reference it normally in HTML/CSS.',
   'After substantial work, save a checkpoint and report the build result honestly (DONE / UNTESTED / NEEDS INPUT).',
@@ -74,8 +74,8 @@ const tool = (name: string, description: string, properties: Record<string, unkn
 
 export const MCP_TOOLS = [
   tool('list_projects', 'List projects owned by the authenticated user', {}, []),
-  tool('create_project', 'FULL ACCESS ONLY. Create a project (includes AGENTS.md, CODING.md, skills/)', { name: str('Project name'), description: str('Description') }, ['name']),
-  tool('get_project', 'Get one project with file list. Before modifying files, also call get_project_instructions and follow AGENTS.md + CODING.md + skills/', { project_id: str('Project UUID') }, ['project_id']),
+  tool('create_project', 'FULL ACCESS ONLY. Create a project (the Otak AI brain is not copied into project files; read it via get_project_instructions)', { name: str('Project name'), description: str('Description') }, ['name']),
+  tool('get_project', 'Get one project with file list. Before modifying files, also call get_project_instructions and follow the Otak AI it returns', { project_id: str('Project UUID') }, ['project_id']),
   tool('update_project', 'FULL ACCESS ONLY. Rename or re-describe a project', { project_id: str('Project UUID'), name: str('New name'), description: str('New description') }, ['project_id']),
   tool('delete_project', 'FULL ACCESS ONLY. Delete a project after saving an automatic pre-delete checkpoint snapshot of all files', { project_id: str('Project UUID') }, ['project_id']),
   tool('get_project_structure', 'List file paths and revisions', { project_id: str('Project UUID') }, ['project_id']),
@@ -86,7 +86,7 @@ export const MCP_TOOLS = [
   tool('delete_file', 'Delete a file', { project_id: str('Project UUID'), path: str('File path') }, ['project_id', 'path']),
   tool('rename_file', 'Rename/move a file', { project_id: str('Project UUID'), from_path: str('Current path'), to_path: str('New path') }, ['project_id', 'from_path', 'to_path']),
   tool('upload_image', 'Upload an image into the project (creates or replaces). Send base64 or a data URL; png/jpg/webp/gif/svg, max 5 MB. Then reference it normally, e.g. <img src="assets/hero.png">. Read AGENTS.md/CODING.md first via get_project_instructions.', { project_id: str('Project UUID'), path: str('Destination path, e.g. assets/hero.png'), data_base64: str('Image bytes as base64 or data:image/...;base64,... URL, max 5 MB decoded') }, ['project_id', 'path', 'data_base64']),
-  tool('get_project_instructions', 'REQUIRED before modifying files: returns AGENTS.md, CODING.md, and every skills/*/SKILL.md of the project in one call. Follow them.', { project_id: str('Project UUID') }, ['project_id']),
+  tool('get_project_instructions', 'REQUIRED before modifying files: returns the owner Otak AI (AGENTS.md, CODING.md, skills from the Studio Otak AI menu) in one call, with project AGENTS.md/CODING.md/skills overriding per item. Follow them.', { project_id: str('Project UUID') }, ['project_id']),
   tool('search_code', 'Search file contents (case-insensitive substring)', { project_id: str('Project UUID'), query: str('Search text') }, ['project_id', 'query']),
   tool('get_file_diff', 'Diff between the two latest revisions of a file', { project_id: str('Project UUID'), path: str('File path') }, ['project_id', 'path']),
   tool('get_file_versions', 'List stored versions of a file', { project_id: str('Project UUID'), path: str('File path') }, ['project_id', 'path']),

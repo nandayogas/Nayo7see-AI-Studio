@@ -6,7 +6,7 @@ import { buildPreview } from '../src/lib/preview';
 import { exportProjectZip, importProjectZip } from '../src/lib/zip';
 import { makeFile, makeProject } from '../src/lib/store';
 import {
-  INSTRUCTION_TEMPLATES, missingInstructionTemplates,
+  INSTRUCTION_TEMPLATES, defaultBrain, normalizeBrain, resolveInstructions,
 } from '../src/lib/templates';
 import { INSTRUCTION_TEMPLATES as SERVER_TEMPLATES } from '../api/_templates';
 import {
@@ -110,25 +110,71 @@ describe('ZIP dan GitHub membawa biner asli', () => {
   });
 });
 
-describe('template AGENTS/CODING/skills', () => {
-  it('project baru berisi ketiganya dan template klien/server sama', () => {
+describe('Otak AI: menu khusus, bukan file project', () => {
+  it('project baru bersih dari AGENTS/CODING/skills, template klien/server sama', () => {
     const project = makeProject('Baru', '');
     const paths = project.files.map((f) => f.path);
-    expect(paths).toContain('AGENTS.md');
-    expect(paths).toContain('CODING.md');
-    expect(paths).toContain('skills/landing-page/SKILL.md');
-    expect(paths).toContain('skills/ui-design/SKILL.md');
-    expect(paths).toContain('skills/debugging/SKILL.md');
+    expect(paths).not.toContain('AGENTS.md');
+    expect(paths).not.toContain('CODING.md');
+    expect(paths.some((path) => path.startsWith('skills/'))).toBe(false);
     expect(SERVER_TEMPLATES).toEqual(INSTRUCTION_TEMPLATES);
-    expect(project.files.find((f) => f.path === 'AGENTS.md')?.content)
-      .toContain('upload_image');
+    expect(defaultBrain().agentsMd).toContain('upload_image');
+    expect(defaultBrain().skills.map((item) => item.name)).toEqual([
+      'landing-page', 'ui-design', 'debugging',
+    ]);
   });
 
-  it('missingInstructionTemplates tidak menimpa file yang sudah ada', () => {
-    const missing = missingInstructionTemplates(['AGENTS.md', 'index.html']);
-    expect(missing.map((f) => f.path)).not.toContain('AGENTS.md');
-    expect(missing.map((f) => f.path)).toContain('CODING.md');
-    expect(missingInstructionTemplates(INSTRUCTION_TEMPLATES.map((f) => f.path))).toEqual([]);
+  it('resolveInstructions memakai otak akun, override project menang per item', () => {
+    const brain = {
+      ...defaultBrain(),
+      agentsMd: '# AGENTS editan user',
+      skills: [
+        ...defaultBrain().skills,
+        { id: 'x', name: 'toko-online', content: '# Skill toko' },
+      ],
+      updatedAt: 123,
+    };
+    const plain = resolveInstructions(brain, [
+      { path: 'index.html', content: '<html></html>' },
+    ]);
+    expect(plain.agents_md).toBe('# AGENTS editan user');
+    expect(plain.sources.agents_md).toBe('otak-ai');
+    expect(plain.skills.map((item) => item.name)).toContain('toko-online');
+
+    const overridden = resolveInstructions(brain, [
+      { path: 'AGENTS.md', content: '# AGENTS khusus project' },
+      { path: 'skills/ui-design/SKILL.md', content: '# UI khusus project' },
+      { path: 'skills/baru/SKILL.md', content: '# Skill project saja' },
+    ]);
+    expect(overridden.agents_md).toBe('# AGENTS khusus project');
+    expect(overridden.sources.agents_md).toBe('project');
+    expect(overridden.coding_md).toBe(brain.codingMd);
+    expect(overridden.skills.find((item) => item.name === 'ui-design'))
+      .toMatchObject({ content: '# UI khusus project', source: 'project' });
+    expect(overridden.skills.find((item) => item.name === 'landing-page')?.source)
+      .toBe('otak-ai');
+    expect(overridden.skills.map((item) => item.name)).toContain('baru');
+  });
+
+  it('normalizeBrain: rusak/bawaan aman, baris database terbaca', () => {
+    expect(normalizeBrain(null)).toEqual(defaultBrain());
+    expect(normalizeBrain('rusak')).toEqual(defaultBrain());
+    const fromDb = normalizeBrain({
+      agents_md: '# A', coding_md: '# C',
+      skills: [
+        { name: 'Toko Online!', content: '# toko' },
+        { name: 'toko-online', content: 'duplikat dibuang' },
+        { name: '!!!', content: 'nama kosong dibuang' },
+      ],
+      updated_at: '2026-12-27T00:00:00.000Z',
+    });
+    expect(fromDb.agentsMd).toBe('# A');
+    expect(fromDb.skills).toHaveLength(1);
+    expect(fromDb.skills[0].name).toBe('toko-online');
+    expect(fromDb.updatedAt).toBeGreaterThan(0);
+    // Skill dihapus semua oleh user tetap dihormati (tidak dihidupkan lagi).
+    expect(normalizeBrain({ agentsMd: '# A', codingMd: '# C', skills: [], updatedAt: 5 }).skills)
+      .toEqual([]);
   });
 });
 

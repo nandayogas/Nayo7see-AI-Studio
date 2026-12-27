@@ -1,9 +1,8 @@
 /**
- * Template instruksi AI bawaan setiap project Nayo7See AI Studio.
- * AGENTS.md + CODING.md + skills/ membuat AI yang terhubung via MCP
- * bekerja dengan standar yang sama di semua project. File ini diduplikasi
- * di src/lib/templates.ts untuk project yang dibuat AI via MCP — jaga isinya
- * tetap sama.
+ * Otak AI bawaan Nayo7See AI Studio: AGENTS.md + CODING.md + skills.
+ * Otak ini tinggal di menu "Otak AI" per akun (bukan file di explorer
+ * project) dan dikembalikan konektor MCP lewat get_project_instructions.
+ * File ini diduplikasi dari src/lib/templates.ts — jaga isinya tetap sama.
  */
 
 export interface TemplateFile {
@@ -11,11 +10,14 @@ export interface TemplateFile {
   content: string;
 }
 
-export const AGENTS_MD = `# AGENTS.md — Aturan Kerja AI di Project Ini
+export const AGENTS_MD = `# AGENTS.md — Aturan Kerja AI
 
-Kamu adalah engineer yang mengerjakan project ini lewat Nayo7See AI Studio.
-Baca file ini dan \`CODING.md\` sebelum mengubah file apa pun. Bila ada skill
-relevan di folder \`skills/\`, baca dan ikuti skill itu.
+Kamu adalah engineer yang mengerjakan project lewat Nayo7See AI Studio.
+Aturan ini berasal dari menu Otak AI pemilik akun dan berlaku untuk semua
+project-nya. Baca AGENTS.md dan CODING.md ini sebelum mengubah file apa
+pun. Bila ada skill yang relevan, baca dan ikuti skill itu. Bila project
+memiliki AGENTS.md sendiri, file project itu menimpa aturan ini untuk
+project tersebut.
 
 ## Alur kerja wajib
 
@@ -65,10 +67,11 @@ style.css           gaya global (atau css/ untuk banyak file)
 script.js           logika utama (atau js/ untuk banyak file)
 assets/             gambar dan media (assets/hero.png, dst.)
 pages/              halaman tambahan (pages/tentang.html)
-skills/             skill AI project ini — jangan dihapus
-AGENTS.md, CODING.md  aturan AI — jangan dihapus
 \`\`\`
 
+- Aturan AI (AGENTS.md, CODING.md, skills) tinggal di menu Otak AI,
+  bukan file project. Project boleh punya AGENTS.md sendiri untuk
+  menimpa aturan akun pada project itu saja.
 - Path selalu relatif, huruf kecil, tanda hubung untuk spasi
   (\`assets/foto-produk.jpg\`).
 - Satu tanggung jawab per file. File di atas ±400 baris pertimbangkan dipecah.
@@ -207,10 +210,132 @@ export const INSTRUCTION_TEMPLATES: TemplateFile[] = [
   ...SKILL_TEMPLATES,
 ];
 
-/** Template yang belum ada di project (tidak pernah menimpa file user). */
-export function missingInstructionTemplates(
-  existingPaths: Iterable<string>,
-): TemplateFile[] {
-  const existing = new Set(existingPaths);
-  return INSTRUCTION_TEMPLATES.filter((file) => !existing.has(file.path));
+
+/** Satu skill di Otak AI akun. */
+export interface AiSkill {
+  id: string;
+  name: string;
+  content: string;
+}
+
+/** Otak AI per akun: berlaku untuk semua project pemiliknya. */
+export interface AiBrain {
+  agentsMd: string;
+  codingMd: string;
+  skills: AiSkill[];
+  /** 0 = masih bawaan, belum pernah diedit user. */
+  updatedAt: number;
+}
+
+export const MAX_BRAIN_TEXT_CHARS = 100_000;
+export const MAX_BRAIN_SKILLS = 50;
+
+export function skillNameSlug(name: string): string {
+  return name.trim().toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+}
+
+export function defaultBrain(): AiBrain {
+  return {
+    agentsMd: AGENTS_MD,
+    codingMd: CODING_MD,
+    skills: SKILL_TEMPLATES.map((file) => {
+      const name = file.path.split('/')[1] ?? file.path;
+      return { id: name, name, content: file.content };
+    }),
+    updatedAt: 0,
+  };
+}
+
+function cleanText(value: unknown, fallback: string): string {
+  return typeof value === 'string' && value.trim().length > 0
+    ? value.slice(0, MAX_BRAIN_TEXT_CHARS)
+    : fallback;
+}
+
+/** Normalisasi otak dari localStorage/database; rusak -> bawaan aman. */
+export function normalizeBrain(input: unknown): AiBrain {
+  const fallback = defaultBrain();
+  if (!input || typeof input !== 'object') return fallback;
+  const raw = input as Record<string, unknown>;
+  const agentsMd = cleanText(raw.agentsMd ?? raw.agents_md, fallback.agentsMd);
+  const codingMd = cleanText(raw.codingMd ?? raw.coding_md, fallback.codingMd);
+  let skills = fallback.skills;
+  if (Array.isArray(raw.skills)) {
+    const seen = new Set<string>();
+    skills = [];
+    for (const item of raw.skills.slice(0, MAX_BRAIN_SKILLS)) {
+      if (!item || typeof item !== 'object') continue;
+      const entry = item as Record<string, unknown>;
+      const name = skillNameSlug(String(entry.name ?? ''));
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      skills.push({
+        id: typeof entry.id === 'string' && entry.id ? entry.id : name,
+        name,
+        content: cleanText(entry.content, `# Skill: ${name}\n`),
+      });
+    }
+  }
+  const updatedRaw = raw.updatedAt ?? raw.updated_at;
+  const updatedAt = typeof updatedRaw === 'number'
+    ? updatedRaw
+    : typeof updatedRaw === 'string' ? Date.parse(updatedRaw) || 0 : 0;
+  return { agentsMd, codingMd, skills, updatedAt };
+}
+
+export interface ResolvedSkill {
+  name: string;
+  path: string;
+  content: string;
+  source: 'otak-ai' | 'project';
+}
+
+export interface ResolvedInstructions {
+  agents_md: string;
+  coding_md: string;
+  skills: ResolvedSkill[];
+  sources: { agents_md: 'otak-ai' | 'project'; coding_md: 'otak-ai' | 'project' };
+}
+
+/**
+ * Gabungkan Otak AI akun dengan override project: AGENTS.md/CODING.md/
+ * skills/<nama>/SKILL.md milik project menimpa versi akun untuk project
+ * itu saja; sisanya tetap dari Otak AI.
+ */
+export function resolveInstructions(
+  brainInput: unknown,
+  projectFiles: { path: string; content: string }[],
+): ResolvedInstructions {
+  const brain = normalizeBrain(brainInput);
+  const byPath = new Map(projectFiles.map((f) => [f.path, f.content]));
+  const projectAgents = byPath.get('AGENTS.md');
+  const projectCoding = byPath.get('CODING.md');
+  const skills = new Map<string, ResolvedSkill>();
+  for (const item of brain.skills) {
+    skills.set(item.name, {
+      name: item.name,
+      path: `skills/${item.name}/SKILL.md`,
+      content: item.content,
+      source: 'otak-ai',
+    });
+  }
+  for (const file of projectFiles) {
+    const match = /^skills\/([^/]+)\/SKILL\.md$/.exec(file.path);
+    if (!match) continue;
+    skills.set(match[1], {
+      name: match[1], path: file.path, content: file.content, source: 'project',
+    });
+  }
+  return {
+    agents_md: projectAgents ?? brain.agentsMd,
+    coding_md: projectCoding ?? brain.codingMd,
+    skills: [...skills.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    sources: {
+      agents_md: projectAgents !== undefined ? 'project' : 'otak-ai',
+      coding_md: projectCoding !== undefined ? 'project' : 'otak-ai',
+    },
+  };
 }
