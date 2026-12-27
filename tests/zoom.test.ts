@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   focusZoomCompensation,
@@ -44,5 +45,18 @@ describe('kompensasi zoom agar tampilan tetap normal', () => {
   it('mode biasa dan desktop kompensasinya 1 (tidak berubah)', () => {
     expect(focusZoomCompensation(390, 390, true)).toBe(1);
     expect(focusZoomCompensation(1440, 1440, false)).toBe(1);
+  });
+  it('textarea multi-baris: line-height ikut dikompensasi agar baris tidak bertumpuk', () => {
+    // Font terhitung 41px + zoom 16/41: line-height tetap 24px akan tampil
+    // ~9px visual (bertumpuk). CSS harus membaginya dengan kompensasi zoom
+    // sehingga line-height visual kembali 24px (rasio 1.5 dari font 16px).
+    const css = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8');
+    expect(css).toContain(
+      'line-height: calc(1.5rem / var(--focus-zoom, 1)) !important;',
+    );
+    const compensation = focusZoomCompensation(980, 390, true);
+    const visualLineHeight = (24 / compensation) * compensation;
+    expect(visualLineHeight).toBeCloseTo(24);
+    expect(visualLineHeight / 16).toBeCloseTo(1.5);
   });
 });

@@ -2978,7 +2978,7 @@ export default function App() {
                       <Trash2 size={15} /> Hapus Skill
                     </button>
                   </div>
-                  <textarea className="input min-h-[480px] w-full font-mono text-sm leading-6"
+                  <textarea className="input brain-editor min-h-[480px] w-full font-mono text-sm leading-6"
                     aria-label={`Isi skill ${activeSkill.name}`} spellCheck={false}
                     value={activeSkill.content}
                     onChange={(e) => editBrain({
@@ -2988,7 +2988,7 @@ export default function App() {
                     })} />
                 </>
               ) : (
-                <textarea className="input min-h-[480px] w-full font-mono text-sm leading-6"
+                <textarea className="input brain-editor min-h-[480px] w-full font-mono text-sm leading-6"
                   aria-label={brainSection === 'coding' ? 'Isi CODING.md' : 'Isi AGENTS.md'}
                   spellCheck={false}
                   value={brainSection === 'coding' ? brain.codingMd : brain.agentsMd}

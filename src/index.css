@@ -170,6 +170,22 @@ html.touch-desktop textarea:not(.inputarea) {
   font-size: var(--focus-font, 16px) !important;
   zoom: var(--focus-zoom, 1);
 }
+/* Textarea multi-baris (editor Otak AI): line-height tetap dari utility
+   leading-6 (24px) TIDAK ikut membesar bersama font terhitung 41px,
+   sehingga setelah zoom kompensasi jarak baris visual menyusut ke ~9px
+   sementara font visual 16px dan baris teks saling bertumpuk.
+   Kompensasi line-height, padding, radius, dan tinggi minimum agar
+   proporsinya sama seperti desktop normal. */
+html.touch-desktop textarea:not(.inputarea) {
+  line-height: calc(1.5rem / var(--focus-zoom, 1)) !important;
+}
+html.touch-desktop textarea.input {
+  padding: calc(.65rem / var(--focus-zoom, 1)) calc(.9rem / var(--focus-zoom, 1)) !important;
+  border-radius: calc(14px / var(--focus-zoom, 1));
+}
+html.touch-desktop textarea.brain-editor {
+  min-height: calc(480px / var(--focus-zoom, 1));
+}
 /* Kompensasi geometri .input agar tinggi/padding/radius visual sama seperti
    desktop normal (zoom mengecilkan semuanya secara proporsional). */
 html.touch-desktop input.input,
